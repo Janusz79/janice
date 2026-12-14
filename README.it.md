@@ -29,8 +29,9 @@ chi parla e ricerca nella memoria girano sulla stessa macchina. Il progetto si r
 - **Riconoscimento di chi parla.** Alla tastiera, l'utente Windows corrisponde a una persona. A voce, l'impronta di
   chi parla si confronta, sul processore, con quelle registrate delle persone di casa. L'audio non si conserva mai.
 - **Memoria che dura.** Ogni conversazione si salva come episodio. Il modello ne ricava i fatti da tenere, e nelle
-  conversazioni dopo si ripescano quelli che servono. La ricerca è mista, per significato e per parole, con SQLite,
-  sqlite-vec e multilingual-e5-small. Le conversazioni da cui è rimasto fuori troppo si rileggono di notte.
+  conversazioni dopo si ripescano quelli che servono. La ricerca è mista, per significato e per parole, con PostgreSQL,
+  pgvector e multilingual-e5-small. I ricordi degli ospiti stanno in una base a parte. Le conversazioni da cui è
+  rimasto fuori troppo si rileggono di notte.
 - **Autonomia a livelli.** Ogni strumento che cambia qualcosa (lista della spesa, promemoria, appunti su cosa
   migliorare) passa da un unico blocco, con tre livelli per ogni azione: propone, agisce con conferma, agisce da sola.
   Ogni azione parte da «propone», e le persone di casa alzano il livello un'azione alla volta. Ogni proposta, conferma
@@ -45,6 +46,16 @@ chi parla e ricerca nella memoria girano sulla stessa macchina. Il progetto si r
 - **Calendario Google, tenuto in casa.** Lettura e scrittura con OAuth sul PC, e il token cifrato da Windows. I
   calendari si copiano nella cartella di casa, ognuno nello spazio a cui appartiene; gli appuntamenti nuovi chiedono
   conferma. Possono collegare un account solo le persone abilitate in `persone.json`.
+- **Gmail, in sola lettura, tenuta in casa.** La posta si copia nello spazio di chi la collega e si cerca lì; gli
+  allegati si scaricano solo quando servono. Se a chiedere dati personali è una voce non riconosciuta, serve la
+  conferma del proprietario.
+- **La casella email di Janice.** IMAP/SMTP, con la copia nello spazio comune. Le mail automatiche finiscono in una
+  cartella a parte; Janice risponde da sola solo in un elenco chiuso di casi, con un testo fisso scritto dal
+  programma e con dei limiti per mittente e per giorno. Le mail di fuori le legge prima un modello in quarantena,
+  senza strumenti, che restituisce un riassunto a campi fissi. Scrivere a un indirizzo nuovo si approva dall'app.
+- **Difese contro il testo scritto da altri.** Posta, calendario e Wikipedia arrivano al modello solo dentro una
+  cornice fissa, con la fonte. Un rilevatore a regole segnala e registra il testo che sembra un'istruzione, e
+  un'azione i cui parametri vengono solo da un testo di fuori non parte mai da sola.
 - **Miglioramento sotto supervisione.** Di notte si esportano gli appunti su cosa migliorare, con i nomi resi anonimi.
   Un modello esterno prepara un piano, e non parte niente finché una persona non lo approva.
 
@@ -60,9 +71,9 @@ sessione che ogni interfaccia usa.
 | 2 Identità | `janice.identita` | Utente Windows → persona (certo); voce → persona (`voce.py`, sul processore); telefoni abbinati, con firme verificate solo su chiavi pubbliche (`telefoni.py`, `firma.py`) |
 | 3 Orchestratore | `janice.orchestratore` | Una sola richiesta al modello; le frasi sulle azioni le scrive il programma |
 | 4 Strato dei modelli | `janice.modelli` | Capacità → motori (Ollama), turni della scheda video con precedenza alla conversazione |
-| 5 Memoria | `janice.memoria` | Episodi e testimonianze (SQLite + ricerca per significato) |
-| 6 Strumenti | `janice.strumenti` | Spesa, promemoria (arrivano sul telefono all'ora giusta), cose da migliorare, meteo, enciclopedia, calendario Google |
-| 7 Azioni | `janice.azioni` | Livelli, conferme, un registro per lo spazio di ogni persona |
+| 5 Memoria | `janice.memoria` | Episodi e testimonianze in PostgreSQL + pgvector (ricerca per significato e per parole); gli ospiti in una base a parte |
+| 6 Strumenti | `janice.strumenti` | Spesa, promemoria (arrivano sul telefono all'ora giusta), cose da migliorare, meteo, enciclopedia, calendario Google, Gmail (in sola lettura), la casella di Janice (`casella.py`, `quarantena.py`) |
+| 7 Azioni | `janice.azioni` | Livelli, conferme, un registro per lo spazio di ogni persona; l'elenco «Da approvare», che si decide solo dall'app (`proposte.py`) |
 | 8 Punto d'uscita | `janice.uscita` | L'unica strada per uscire di casa: elenco degli indirizzi ammessi, limiti, registro; OAuth e chiamate a Google (`google.py`) |
 | 9 Infrastruttura | `janice.infrastruttura` | La VPN di Janice per i telefoni, con WireGuard per Windows (`vpn.py`); il nome di casa su internet, con DuckDNS (`ddns.py`) |
 
@@ -104,6 +115,9 @@ Non diventa mai uno script a parte con una logica sua. In pratica:
 - Per la voce: una scheda video NVIDIA con CUDA (per la trascrizione), un microfono, e una versione locale del server di
   sintesi vocale **ZONOS3-Mini**, che qui non c'è. Ginevra è la voce che Janice usa con quel server.
 
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/), per il database della memoria: Janice tiene
+  PostgreSQL con pgvector in un contenitore suo, raggiungibile solo dal PC.
+
 Il terminale e il collaudo non hanno bisogno della parte vocale.
 
 ## Per partire
@@ -143,6 +157,9 @@ sola), `uscita.json` (gli indirizzi da cui può leggere), `dizionario.txt` (la p
 (frasi d'esempio per il System One). Memoria, registri e impronte della voce Janice li crea da sola nella cartella di
 casa.
 
+Il database della memoria si prepara una volta con `python -m janice postgres prepara`: crea il contenitore, gli
+utenti e le due basi. Le password le genera lui e restano nella cartella di casa (`credenziali\postgres.json`).
+
 Poi si avvia con `Janice.bat`, oppure con `python -m janice terminale`.
 
 ### Collaudo senza scheda video
@@ -152,7 +169,8 @@ python collaudo/senza_gpu.py
 ```
 
 Fa il giro intero con un modello finto e una cartella di casa temporanea: messaggi, conferme, rifiuti, registri,
-punto d'uscita, memoria. La prima volta scarica da Hugging Face il modello della memoria (multilingual-e5-small).
+punto d'uscita, memoria. La prima volta scarica da Hugging Face il modello della memoria (multilingual-e5-small). La
+memoria usa lo stesso PostgreSQL, con basi sue che rifà a ogni giro (`janice_collaudo*`): prima serve `postgres prepara`.
 
 ## Modi d'avvio
 
@@ -172,9 +190,12 @@ punto d'uscita, memoria. La prima volta scarica da Hugging Face il modello della
 | `approva`, `esporta` | Il System 3: approvazione dei piani, esportazione notturna |
 | `memoria`, `strato` | La memoria e lo strato dei modelli come servizi locali |
 | `rileggi` | Rilegge le conversazioni messe da parte (di notte lo fa da sola) |
-| `importa-memoria <file>` | Porta nella memoria i ricordi di un'altra memoria, senza doppioni |
+| `importa-memoria <file>` | Porta nella memoria i ricordi di una memoria SQLite di prima, senza doppioni |
+| `postgres` | Il database della memoria: `prepara` (una volta), `avvia`, `ferma`, `stato`, `copia` (copia di sicurezza con pg_dump), `migra` (dalla memoria SQLite di prima) |
 | `impronta` | Le impronte della voce: `iscrivi <persona> --microfono` o `--file`, `prova`, `cancella <persona>` |
 | `collaudo` | Il giro intero senza scheda video |
+| `collaudo-quarantena`, `collaudo-difese` | I collaudi del lettore in quarantena delle mail e delle difese contro il testo scritto da altri |
+| `posta-janice` | La casella email di Janice: `collega`, `stato`, `sincronizza`, `scollega` |
 
 ## Cartelle e impostazioni
 
@@ -199,7 +220,7 @@ Le altre variabili `JANICE_*` regolano la voce e i servizi, e sono descritte nei
 ## Costruita con
 
 multilingual-e5-small (MIT), Smart Turn v3.2 di pipecat-ai (BSD-2), ERes2Net di 3D-Speaker nella versione ONNX di
-sherpa-onnx (Apache-2.0), faster-whisper, sqlite-vec, Ollama. L'idea dei turni alla scheda video con precedenza alla
+sherpa-onnx (Apache-2.0), faster-whisper, PostgreSQL, pgvector, Ollama. L'idea dei turni alla scheda video con precedenza alla
 conversazione viene da GLaDOS (solo l'idea, nessun codice).
 
 Codice di terzi: `janice/interfacce/web/pagina/qrcode.js` è QR Code Generator for JavaScript 2.0.4 di Kazuhiko

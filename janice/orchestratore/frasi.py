@@ -50,6 +50,9 @@ def domanda_di_conferma(p: PropostaAzione, en: bool) -> str:
 
 
 def frase_rifiuto(motivo: str, en: bool) -> str:
+    if "solo dall'app" in motivo:
+        return ("I can only do that once you approve it in the app. I've noted it down." if en
+                else "Questo lo faccio solo se lo approvi dall'app. L'ho annotato.")
     if "identità" in motivo:
         return ("I can't do that: I'm not sure who you are." if en
                 else "Questo non posso farlo: non sono sicura di chi sei.")

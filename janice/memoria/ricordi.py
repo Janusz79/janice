@@ -106,7 +106,7 @@ class Ricordi:
         self.mostra = True               # stampa i fatti ricordati (no quando si rilegge di notte)
         self.fili: list[tuple[threading.Thread, int]] = []     # (filo, episodio) delle estrazioni partite
         try:
-            import sqlite_vec  # noqa: F401
+            import psycopg  # noqa: F401
             from .memoria import Memoria
             self.m = Memoria()
         except ImportError:         # questo processo non ha i pacchetti della memoria: la usa come servizio

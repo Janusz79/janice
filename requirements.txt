@@ -1,6 +1,7 @@
 # Un solo ambiente Python per tutta Janice (architettura unica). Python 3.11.
 # Versioni fissate: sono quelle dell'ambiente C:\Janice-programmi\ambiente, collaudato il 13/12/2026.
-# Orecchio: faster-whisper (con CUDA), sounddevice. Memoria: onnxruntime, tokenizers, sqlite-vec. Voce: num2words.
+# Orecchio: faster-whisper (con CUDA), sounddevice. Memoria: onnxruntime, tokenizers, psycopg (Postgres + pgvector,
+# installato a parte in C:\Janice-programmi\postgres), sqlite-vec (solo per leggere la memoria di prima). Voce: num2words.
 # Ginevra non e' un pacchetto: e' il server ZONOS3 in C:\Janice-programmi\zonos3.
 anyio==4.16.0
 av==18.1.1
@@ -27,6 +28,8 @@ nvidia-cudnn-cu12==9.29.0.40
 onnxruntime==1.32.0
 packaging==26.4
 protobuf==7.37.0
+psycopg==3.3.10
+psycopg-binary==3.3.10
 pycparser==3.12
 PyYAML==6.0.4
 sounddevice==0.5.6

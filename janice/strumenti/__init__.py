@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass
 from typing import Callable
@@ -47,6 +48,15 @@ class Strumento:
     conferma_identita: bool = False
     dati_di: str | None = None
     solo_spazi: tuple | None = None    # gli spazi in cui lo strumento può agire (None = tutti)
+    # Strumenti che possono metterci un po' (escono di casa): la frase da dire se l'esito tarda, perché chi ha chiesto
+    # non resti nel silenzio. None = si aspetta in silenzio.
+    attesa: Callable[[dict, bool], str] | None = None
+    # Strumenti che riportano testo scritto da altri (mail, inviti, pagine): la fonte. L'orchestratore mette quel testo
+    # nella cornice fissa e il guardiano guarda se le azioni seguenti ne nascono (janice/esterno.py). None = niente.
+    esterno: str | None = None
+    # Il livello più alto ammesso per questi parametri (per esempio dipende da chi riceve una mail): «solo_app»,
+    # «propone», «agisce_con_conferma» o «agisce_da_sola». Il blocco 7 tiene il più basso tra questo e livelli.json.
+    livello_per: Callable[[dict], str] | None = None
 
     def per_il_modello(self) -> dict:
         return {"type": "function", "function": {
@@ -162,7 +172,7 @@ def _esito_leggi_spesa(a, esito, en):
 
 def _esito_fuori(a, esito, en):
     if esito.startswith("Meteo: "):
-        t = esito[7:].replace("%", " per cento").replace("Fonte: Open-Meteo.", "Lo dice Open-Meteo." if not en else "Source: Open-Meteo.")
+        t = re.sub(r" Fonte: Open-Meteo[^.]*\.", " Fonte: Open-Meteo." if not en else " Source: Open-Meteo.", esito[7:])
         return t[:1].upper() + t[1:]
     if esito.startswith("NON fatto: "):
         return ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "."
@@ -220,21 +230,26 @@ STRUMENTI = {s.nome: s for s in [
         esito=lambda a, esito, en: ("Noted. I'll put it among the things to improve." if en else "Me lo segno tra le cose da migliorare.")
         if esito.startswith("Annotato") else None),
     Strumento("cerca_enciclopedia", "Cerca su Wikipedia, per domande generali su persone famose, luoghi, storia, scienza, "
-              "definizioni. Non per fatti di casa né su persone che la famiglia conosce", {
-        "domanda": {"type": "string", "description": "cosa cercare, breve, come titolo di una voce: per esempio Leonardo da Vinci"},
+              "definizioni. Trova il passaggio che risponde, anche in mezzo alla voce. Non per fatti di casa né su persone "
+              "che la famiglia conosce", {
+        "argomento": {"type": "string", "description": "di cosa si parla, come titolo di una voce: per esempio Leonardo da Vinci"},
+        "domanda": {"type": "string", "description": "la domanda precisa, con parole sue: per esempio in che anno è morto Leonardo da Vinci"},
         "lingua": {"type": "string", "enum": ["it", "en"]}},
         rischio="basso", spazio="fuori", azione=True, esegui=lambda a, s, c: _fuori().cerca_enciclopedia(a, s, c),
-        sa_fare="cercare su Wikipedia",
-        conferma=lambda a, en: (f"Shall I look up \"{a.get('domanda')}\" on Wikipedia?" if en
-                                else f"Cerco su Wikipedia «{a.get('domanda')}»?"),
+        sa_fare="cercare su Wikipedia", esterno="wikipedia",
+        attesa=lambda a, en: "Looking it up on Wikipedia." if en else "Cerco su Wikipedia.",
+        conferma=lambda a, en: (f"Shall I look up \"{a.get('argomento') or a.get('domanda')}\" on Wikipedia?" if en
+                                else f"Cerco su Wikipedia «{a.get('argomento') or a.get('domanda')}»?"),
         esito=_esito_fuori),
-    Strumento("meteo", "Previsioni del tempo per un luogo, da oggi a sei giorni", {
+    Strumento("meteo", "Previsioni del tempo per un luogo, da oggi a sei giorni: cielo per fasce del giorno, temperature, "
+              "a che ora piove e quanto, probabilità, vento; per oggi anche la pioggia delle prossime ore", {
         "luogo": {"type": "string", "description": "la città detta dalla persona; non_detto se non l'ha detta"},
         "giorno": {"type": "string", "description": "oggi, domani, dopodomani o un giorno della settimana"}},
         rischio="basso", spazio="fuori", azione=True, esegui=lambda a, s, c: _fuori().meteo(a, s, c), sa_fare="meteo",
         conferma=lambda a, en: _manca_luogo(a, en) or (f"Shall I check the weather for {a.get('luogo')}, {a.get('giorno')}?" if en
                                                         else f"Guardo il meteo di {a.get('luogo')}, {a.get('giorno') or 'oggi'}?"),
-        esito=_esito_fuori, manca=_manca_luogo),
+        esito=_esito_fuori, manca=_manca_luogo,
+        attesa=lambda a, en: "Checking the forecast." if en else "Guardo le previsioni."),
     Strumento("leggi_calendario", "Dice gli impegni nel calendario Google di chi parla, per un giorno o per qualche giorno "
               "di seguito. Sola lettura: non crea né sposta eventi", {
         "giorno": {"type": "string", "description": "il primo giorno: oggi, domani, dopodomani, un giorno della settimana o una data come 20 dicembre"},
@@ -244,7 +259,8 @@ STRUMENTI = {s.nome: s for s in [
         conferma=lambda a, en: (f"I didn't recognise your voice. {_NOME_GOOGLE}, confirm it's you: shall I check your calendar for "
                                 f"{a.get('giorno') or 'today'}?" if en else f"Non ho riconosciuto bene la voce. {_NOME_GOOGLE}, "
                                 f"confermami che sei tu: guardo il tuo calendario di {a.get('giorno') or 'oggi'}?"),
-        sa_fare="leggere il calendario (se è collegato)", esito=lambda a, esito, en: (
+        sa_fare="leggere il calendario (se è collegato)", esterno="calendario",
+        attesa=lambda a, en: "Checking your calendar." if en else "Guardo il calendario.", esito=lambda a, esito, en: (
             ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "." if esito.startswith("NON fatto: ") else None)),
     Strumento("crea_evento", "Mette un appuntamento nel calendario Google di chi parla, quando lo chiede "
               "(«mettimi in calendario...», «prendi un appuntamento...»)", {
@@ -257,13 +273,73 @@ STRUMENTI = {s.nome: s for s in [
         rischio="medio", spazio="chi_parla", azione=True, solo_spazi=casa.GOOGLE,    # Google: solo chi l'ha in persone.json
         esegui=lambda a, s, c: _calendario().crea_evento(a, s, c),
         sa_fare="mettere appuntamenti nel calendario",
+        attesa=lambda a, en: "Adding it to the calendar." if en else "Lo metto in calendario.",
         manca=lambda a, en: _calendario().manca_per_evento(a, en),
         conferma=lambda a, en: (f"Shall I add {_calendario().descrivi_evento(a, en)}?" if en
                                 else f"Metto in calendario {_calendario().descrivi_evento(a, en)}. Confermi?"),
         esito=lambda a, esito, en: ("Done, it's in the calendar." if en else "Fatto, è in calendario.")
         if esito.startswith("Evento creato") else ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "."
         if esito.startswith("NON fatto: ") else None),
+    Strumento("cerca_posta", "Cerca nella posta (Gmail) di chi parla: mail di un mittente, su un argomento, o le ultime "
+              "arrivate. Sola lettura", {
+        "cosa": {"type": "string", "description": "parole da cercare nell'oggetto o nel testo, per esempio dentista o fattura luce; non_detto per le ultime arrivate"},
+        "da": {"type": "string", "description": "il mittente, nome o indirizzo, se l'ha detto; non_detto altrimenti"},
+        "giorni": {"type": "integer", "description": "quanti giorni indietro guardare; 0 se non l'ha detto"},
+        "leggi_testo": {"type": "boolean", "description": "true solo se la persona chiede cosa dice la mail, non solo se c'è"}},
+        rischio="basso", spazio="chi_parla", azione=True, conferma_identita=True, dati_di=_PROPRIETARIO_GOOGLE,
+        esegui=lambda a, s, c: _posta().cerca_posta(a, s, c),
+        conferma=lambda a, en: (f"I didn't recognise your voice. {_NOME_GOOGLE}, confirm it's you: shall I look in your mail?" if en
+                                else f"Non ho riconosciuto bene la voce. {_NOME_GOOGLE}, confermami che sei tu: guardo nella tua posta?"),
+        sa_fare="cercare nella posta (se è collegata)", esterno="posta",
+        attesa=lambda a, en: "Looking in your mail." if en else "Guardo nella posta.", esito=lambda a, esito, en: (
+            ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "." if esito.startswith("NON fatto: ") else None)),
+    Strumento("apri_allegato", "Apre sul computer un allegato di una mail appena trovata con cerca_posta (lo scarica solo adesso)", {
+        "mail": {"type": "integer", "description": "il numero della mail nell'ultima ricerca, 1 se ce n'era una sola"},
+        "allegato": {"type": "string", "description": "il nome dell'allegato, o una sua parte; non_detto se ce n'è uno solo"}},
+        rischio="basso", spazio="chi_parla", azione=True, conferma_identita=True, dati_di=_PROPRIETARIO_GOOGLE,
+        esegui=lambda a, s, c: _posta().apri_allegato(a, s, c),
+        conferma=lambda a, en: (f"I didn't recognise your voice. {_NOME_GOOGLE}, confirm it's you: shall I open the attachment?" if en
+                                else f"Non ho riconosciuto bene la voce. {_NOME_GOOGLE}, confermami che sei tu: apro l'allegato?"),
+        sa_fare="aprire gli allegati delle mail",
+        attesa=lambda a, en: "Opening it." if en else "Lo apro.", esito=lambda a, esito, en: (
+            ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "." if esito.startswith("NON fatto: ") else
+            ("It's open on the computer." if en else "L'ho aperto sul computer.") if esito.startswith("Allegato") else None)),
+    Strumento("cerca_posta_janice", "Cerca nella casella email di Janice (non in quella di chi parla): chi ha "
+              "scritto a Janice, su cosa, le ultime arrivate. Sola lettura", {
+        "cosa": {"type": "string", "description": "parole da cercare nell'oggetto o nel testo; non_detto per le ultime arrivate"},
+        "da": {"type": "string", "description": "il mittente, nome o indirizzo, se l'ha detto; non_detto altrimenti"},
+        "giorni": {"type": "integer", "description": "quanti giorni indietro guardare; 0 se non l'ha detto"},
+        "leggi_testo": {"type": "boolean", "description": "true solo se la persona chiede cosa dice la mail, non solo se c'è"}},
+        rischio="basso", spazio="chi_parla", azione=False, esegui=lambda a, s, c: _casella().cerca_posta_janice(a, s, c),
+        sa_fare="leggere la propria casella email", esterno="casella",
+        esito=lambda a, esito, en: (("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "."
+                                    if esito.startswith("NON fatto: ") else None)),
+    Strumento("scrivi_mail", "Manda una mail dalla casella di Janice, firmata come assistente AI, quando la persona lo "
+              "chiede («scrivi a Marco che...», «mandami per mail la lista»). Mai a nome della persona", {
+        "a_chi": {"type": "string", "description": "a chi: il nome come l'ha detto, oppure l'indirizzo email. Per una "
+                  "persona di casa basta il nome; se chi parla dice «a me» o «a te», il nome di chi parla"},
+        "oggetto": {"type": "string", "description": "l'oggetto della mail, breve"},
+        "testo": {"type": "string", "description": "il testo della mail, in prima persona come Janice, senza firma (la aggiunge il programma)"}},
+        rischio="medio", spazio="chi_parla", azione=True, solo_spazi=casa.ATTIVE,
+        esegui=lambda a, s, c: _casella().scrivi_mail(a, s, c),
+        livello_per=lambda a: _casella().livello_per_scrivere(a),
+        sa_fare="scrivere mail dalla propria casella",
+        attesa=lambda a, en: "Sending it." if en else "La spedisco.",
+        conferma=lambda a, en: (f"Shall I email {a.get('a_chi')}? Subject: {a.get('oggetto')}. Text: {a.get('testo')}" if en
+                                else f"Scrivo a {a.get('a_chi')}, oggetto «{a.get('oggetto')}»: «{a.get('testo')}». Confermi?"),
+        esito=lambda a, esito, en: ("Sent." if en else "Fatto, l'ho spedita.") if esito.startswith("Mail inviata")
+        else ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "." if esito.startswith("NON fatto: ") else None),
 ]}
+
+
+def _posta():
+    from . import posta
+    return posta
+
+
+def _casella():
+    from . import casella
+    return casella
 
 
 def _calendario():
@@ -277,7 +353,7 @@ def _fuori():
 
 SA_FARE = ", ".join(dict.fromkeys(s.sa_fare for s in STRUMENTI.values() if s.sa_fare))   # dal registro
 # Ciò che non c'è nel registro non si può ricavare: si scrive qui, e si toglie quando lo strumento arriva.
-NON_SA_ANCORA = "luci, posta, musica, notizie, cercare su internet oltre a Wikipedia"
+NON_SA_ANCORA = "luci, musica, notizie, cercare su internet oltre a Wikipedia"
 
 
 def per_il_modello() -> list[dict]:

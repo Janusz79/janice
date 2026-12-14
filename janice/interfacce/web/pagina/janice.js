@@ -42,6 +42,7 @@ async function leggiStato() {
     mostraChi(stato);
     mostraAvvisi(stato);
     mostraNotifiche(stato.notifiche || []);
+    mostraProposte(stato.proposte || []);
     mostraComandi(stato.comandi || []);
     $("apri-telefoni").hidden = stato.dove !== "pc" || stato.certezza !== "certo";
   } catch {
@@ -119,6 +120,60 @@ function mostraNotifiche(voci) {
   notificheViste = nuove[nuove.length - 1].n;
   inFondo();
   chiama("/api/notifiche/lette", { fino: notificheViste }).catch(() => {});
+}
+
+// Le proposte da approvare (blocco 7, «propone»): Janice le ha preparate, ma partono solo se le approvi da qui.
+// A voce non si approvano. Il testo della proposta l'ha scritto il programma, ma può contenere parole di altri:
+// si mostra sempre come testo.
+function mostraProposte(voci) {
+  const sezione = $("approvare");
+  const ul = $("elenco-approvare");
+  ul.replaceChildren();
+  sezione.hidden = voci.length === 0;
+  for (const v of voci) {
+    const li = document.createElement("li");
+    const testo = document.createElement("div");
+    testo.className = "cosa";
+    testo.textContent = v.descrizione;
+    const det = document.createElement("div");
+    det.className = "dettaglio";
+    det.textContent = `${v.ora.slice(8, 10)}/${v.ora.slice(5, 7)} alle ${v.ora.slice(11, 16)}` +
+      (v.spazio === "comune" ? " · spazio comune" : "") + (v.motivo ? ` · ${v.motivo}` : "");
+    const tasti = document.createElement("div");
+    tasti.className = "tasti";
+    const si = document.createElement("button");
+    si.type = "button";
+    si.className = "tasto";
+    si.textContent = "Approva";
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "tasto secondario";
+    no.textContent = "Scarta";
+    si.addEventListener("click", () => decidi(v, true, si, no));
+    no.addEventListener("click", () => decidi(v, false, si, no));
+    tasti.append(no, si);
+    li.append(testo, det, tasti);
+    ul.append(li);
+  }
+}
+
+async function decidi(v, approva, si, no) {
+  si.disabled = no.disabled = true;
+  try {
+    const r = await chiama("/api/proposte/decidi", { id: v.id, approva });
+    const d = await r.json();
+    const corpo = messaggio("janice", "Janice");
+    if (d.errore) {
+      corpo.textContent = `Non ho potuto: ${d.errore}.`;
+    } else {
+      corpo.textContent = approva ? `Approvata: ${v.descrizione}. ${d.esito}` : `Scartata: ${v.descrizione}.`;
+    }
+    inFondo();
+    mostraProposte(d.proposte || (stato?.proposte || []).filter((x) => x.id !== v.id));
+  } catch {
+    errore("Janice non risponde: la proposta resta da approvare.");
+    si.disabled = no.disabled = false;
+  }
 }
 
 function mostraComandi(comandi) {
@@ -596,3 +651,4 @@ $("annulla-abbina").addEventListener("click", async () => {
 
 leggiStato();
 campo.focus();
+setInterval(() => { if (!occupata) leggiStato(); }, 30000);   // le proposte nuove compaiono da sole

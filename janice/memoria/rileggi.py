@@ -23,8 +23,6 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
-import glob
-import sqlite3
 import sys
 import threading
 import time
@@ -66,15 +64,8 @@ def janice_accesa() -> bool:
 
 
 def copia_di_sicurezza(motivo="prima-rilettura", tieni=7) -> str:
-    origine = casa.dati("memoria.db")
-    dest = f"{origine}.{motivo}-{datetime.datetime.now():%Y-%m-%dT%H%M%S}"
-    a, b = sqlite3.connect(origine), sqlite3.connect(dest)
-    with b:
-        a.backup(b)
-    a.close(), b.close()
-    for vecchia in sorted(glob.glob(f"{origine}.{motivo}-*"))[:-tieni]:
-        os.remove(vecchia)
-    return dest
+    from . import postgres
+    return ", ".join(postgres.copia(motivo, tieni))
 
 
 def rileggi(r, episodi, stampa=print, smetti=lambda: False) -> int:
@@ -91,10 +82,7 @@ def rileggi(r, episodi, stampa=print, smetti=lambda: False) -> int:
     for e in episodi:
         if smetti():
             break
-        persona = r.m.db.execute(
-            """SELECT x.nome FROM partecipanti p JOIN esistenti x ON x.id = p.esistente
-               WHERE p.episodio=? AND x.tipo='persona' LIMIT 1""", (e["id"],)).fetchone()
-        persona = (persona[0] if persona else e["spazio"]).lower()
+        persona = (r.m.persona_episodio(e["id"]) or e["spazio"]).lower()
         try:
             n = r.estrai(e["id"], e["spazio"], persona, rilettura=True)
         except OSError as x:
@@ -135,10 +123,24 @@ class Notte:
     def quieta(self) -> bool:
         return self.ricordi.episodio is None and time.monotonic() - self.ultima_attivita() > QUIETE
 
+    def _posta_arretrata(self):
+        """Di notte, quando Janice è quieta, copia a poco a poco la posta più vecchia di 12 mesi (proposta Google,
+        scelta 3). Non usa la scheda video: solo la rete, dal blocco 8."""
+        try:
+            from ..strumenti import posta
+            from ..uscita import google
+            for spazio in google.SPAZI_GOOGLE:
+                if "posta" in google.collegati(spazio) and posta.copiata(spazio):
+                    posta.arretrata(spazio, smetti=lambda: self.ferma.is_set() or not self.quieta(),
+                                    stampa=lambda x: self.stampa(f"   [notte] {x}"))
+        except Exception as x:      # è un di più: Janice resta accesa comunque
+            self.stampa(f"   [notte] posta arretrata non riuscita: {x}")
+
     def _giro(self):
         while not self.ferma.wait(OGNI):
             if not (ORE_NOTTE[0] <= datetime.datetime.now().hour < ORE_NOTTE[1]) or not self.quieta():
                 continue
+            self._posta_arretrata()
             coda = self.ricordi.m.da_rileggere()
             if not [e for e in coda if e["spazio"] not in ESCLUSI]:
                 continue
@@ -173,7 +175,7 @@ def main(argv=None):
     if a.episodio is not None:
         episodi = [e for e in episodi if e["id"] == a.episodio]
     elif a.tutti:
-        episodi = [e for e in episodi if not r.m.db.execute("SELECT riletto FROM episodi WHERE id=?", (e["id"],)).fetchone()[0]]
+        episodi = [e for e in episodi if not e["riletto"]]
     if not [e for e in episodi if e["spazio"] not in ESCLUSI]:
         print("Nessuna conversazione da rileggere.")
     rileggi(r, episodi)

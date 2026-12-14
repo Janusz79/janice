@@ -46,6 +46,16 @@
       "motore": "gemma-locale",
       "priorita": "ordinaria"
     },
+    "smista_posta": {
+      "motore": "gemma-locale",
+      "priorita": "ordinaria",
+      "_nota": "Casella di Janice: dice solo se una mail chiede dati su persone o se Janice è umana (deroga del principio 9, rev. 11)."
+    },
+    "leggi_in_quarantena": {
+      "motore": "gemma-locale",
+      "priorita": "ordinaria",
+      "_nota": "Lettore in quarantena: legge una mail di fuori senza strumenti e restituisce un riassunto a campi fissi (difese, 14/12/2026)."
+    },
     "rileggi_ricordi": {
       "motore": "gemma-locale",
       "priorita": "sfondo",

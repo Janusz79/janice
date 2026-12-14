@@ -80,7 +80,25 @@ class Janice:
             "avviso": s.avviso, "memoria": bool(getattr(s.ricordi, "ok", False)), "promemoria": _voci_promemoria(s),
             "comandi": [{"nome": k, "cosa": v} for k, v in COMANDI if k != "esci"],
             "notifiche": notifiche.non_lette(s.persona) if s.certezza == "certo" else [],
+            "proposte": self.proposte(),
         }
+
+    def proposte(self) -> list[dict]:
+        """Le proposte da approvare dall'app (blocco 7): solo per chi è riconosciuto con certezza."""
+        if self.s.certezza != "certo" or self.s.persona not in casa.ATTIVE:
+            return []
+        from ...azioni import proposte
+        return proposte.in_attesa(self.s.persona)
+
+    def decidi(self, id_: str, approva: bool) -> dict:
+        if self.s.certezza != "certo" or self.s.persona not in casa.ATTIVE:
+            return {"errore": "solo il proprietario, riconosciuto con certezza, approva dall'app"}
+        from ...azioni import proposte
+        with self.turno:
+            esito = proposte.decidi(self.s.persona, id_, approva, self.dove)
+        if esito.startswith("no: "):
+            return {"errore": esito[4:]}
+        return {"esito": esito, "proposte": proposte.in_attesa(self.s.persona)}
 
     def scrivi(self, testo: str):
         """Le frasi di Janice una alla volta, poi la battuta va nella memoria (come al terminale)."""
@@ -414,6 +432,9 @@ def gestore(c: Casa, porta: int):
                 return self._frasi(j.scrivi(testo))
             if percorso == "/api/comando":
                 return self._json(j.comando(str(dati.get("nome", ""))))
+            if percorso == "/api/proposte/decidi":
+                r = j.decidi(str(dati.get("id", "")), dati.get("approva") is True)
+                return self._json(r) if "errore" not in r else self._rifiuta(409, r["errore"])
             if percorso == "/api/notifiche/lette":
                 if j.s.certezza == "certo":
                     try:
@@ -622,6 +643,8 @@ def main(argv=None):
         c.bocca.prepara()                             # la voce per i telefoni si prepara subito, non alla prima frase
     from .. import scadenze                           # i promemoria arrivano al telefono all'ora giusta (passo 5)
     scadenze.avvia(stampa=print)
+    from ...strumenti import casella                  # la casella email di Janice, ogni 5 minuti (se è collegata)
+    casella.avvia(stampa=print)
     try:
         from ...infrastruttura import ddns            # il nome di casa su internet segue l'IP (DuckDNS, se configurato)
         ddns.tieni_aggiornato(stampa=print)

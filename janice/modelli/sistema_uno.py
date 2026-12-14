@@ -41,8 +41,8 @@ class Rivolta:
             if not os.path.exists(esempi):
                 esempi = os.path.join(QUI, "esempi_rivolta.json")
         if significati is None:
-            from ..memoria.memoria import Significati
-            significati = Significati()
+            from ..memoria.memoria import modello_condiviso
+            significati = modello_condiviso()
         self.sig = significati
         with open(esempi, encoding="utf-8") as f:
             d = json.load(f)

@@ -20,13 +20,11 @@ import hashlib
 import json
 import os
 import re
-import sqlite3
 import sys
 
 from .. import casa
 
 QUI = casa.percorso("sistema-tre", "x")[:-2]          # la cartella del System 3 nella casa
-DB = casa.dati("memoria.db")
 USCITE = os.path.join(QUI, "uscite")
 RESOCONTI = os.path.join(QUI, "resoconti")
 REGISTRO = os.path.join(QUI, "registro-uscite.jsonl")
@@ -56,10 +54,10 @@ def _ultimo_id() -> int:
     return ultimo
 
 
-def _pseudonimi(db) -> dict:
+def _pseudonimi(conosciuti) -> dict:
     nomi = dict(FISSI)
     lettere = iter(_LETTERE[len(casa.PERSONE):])
-    for (nome,) in db.execute("SELECT DISTINCT nome FROM esistenti WHERE tipo = 'persona' ORDER BY nome"):
+    for nome in sorted(conosciuti):
         n = nome.strip().lower()
         if n and n != "janice" and n not in nomi:
             nomi[n] = f"persona {next(lettere, 'Z')}"
@@ -91,20 +89,24 @@ def main():
     voci = []
     da = _ultimo_id()
     fino_a = da
-    if os.path.exists(DB):
-        db = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-        nomi = _pseudonimi(db)
-        righe = db.execute(f"""
+    from ..memoria import postgres
+    from ..uscita import nomi_di_persone
+    from psycopg.rows import tuple_row
+    postgres.avvia()
+    nomi = _pseudonimi(nomi_di_persone())                 # anche i nomi conosciuti solo come ospiti, per nasconderli
+    # Le voci escono solo dalla base principale (gli ospiti non escono mai), letta in sola lettura.
+    with postgres.connetti(postgres.nomi_basi()[0], sola_lettura=True) as db:
+        db.row_factory = tuple_row
+        righe = db.execute("""
             SELECT t.id, t.spazio, t.testo, t.valida_da, a.nome
             FROM testimonianze t JOIN esistenti a ON a.id = t.autore
-            WHERE t.testo LIKE '[da migliorare%' AND t.superata_da IS NULL AND t.id > ?
-              AND t.spazio IN ({",".join("?" * len(SPAZI))})
-            ORDER BY t.id""", (da, *SPAZI)).fetchall()
-        for i, spazio, testo, quando, autore in righe:
-            voci.append({"n": len(voci) + 1, "quando": quando[:10], "spazio": "personale" if spazio != "comune" else "comune",
-                         "detto_da": pseudonimizza(autore, nomi), "testo": pseudonimizza(testo, nomi)})
-            fino_a = max(fino_a, i)
-        db.close()
+            WHERE t.testo LIKE '[da migliorare%%' AND t.superata_da IS NULL AND t.id > %s
+              AND t.spazio = ANY(%s)
+            ORDER BY t.id""", (da, list(SPAZI))).fetchall()
+    for i, spazio, testo, quando, autore in righe:
+        voci.append({"n": len(voci) + 1, "quando": quando[:10], "spazio": "personale" if spazio != "comune" else "comune",
+                     "detto_da": pseudonimizza(autore, nomi), "testo": pseudonimizza(testo, nomi)})
+        fino_a = max(fino_a, i)
     os.makedirs(USCITE, exist_ok=True)
     file = os.path.join(USCITE, f"{oggi}.json")
     contenuto = json.dumps({"data": oggi, "voci": voci}, ensure_ascii=False, indent=2)

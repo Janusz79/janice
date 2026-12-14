@@ -1,14 +1,15 @@
 # Copyright 2026 gli autori di Janice
 # SPDX-License-Identifier: Apache-2.0
-"""Memoria minima di Janice (passo 3 dell'architettura software): episodi e testimonianze.
+"""La memoria di Janice (architettura, blocco 5): episodi e testimonianze, in Postgres con pgvector.
 
-PROVA in deroga (README, 12/12/2026): SQLite con sqlite-vec è il database della prova, non la scelta
-di Janice, che resta alla fase fisica.
+Due basi (postgres.py): la principale per gli spazi personali e il comune, una a parte per gli ospiti. Un numero di
+episodio o di testimonianza dice da solo in quale base sta (quelli degli ospiti partono da postgres.OSPITI_DA). Una
+ricerca non mescola mai gli ospiti con gli altri spazi.
 
 Il servizio conserva e cerca; non decide cosa ricordare (02-architettura.md, blocco 5): lo decide
 l'orchestratore, che gli manda episodi e testimonianze già scelti.
 
-Gira come servizio a sé, solo su 127.0.0.1, con chiamate dirette in JSON:
+Gira anche come servizio a sé, solo su 127.0.0.1, con chiamate dirette in JSON:
   POST /episodio/inizia   {spazio, canale, stanza, partecipanti:[{nome, tipo, certezza}]}  -> {episodio}
   POST /episodio/battuta  {episodio, chi, testo, lingua}                                    -> {battuta}
   POST /episodio/chiudi   {episodio}
@@ -18,27 +19,26 @@ Gira come servizio a sé, solo su 127.0.0.1, con chiamate dirette in JSON:
   POST /cerca             {testo, spazi:[...], quante}  -> {testimonianze:[{id, testo, autore, soggetto, ...}]}
   POST /cancella          {spazio, chi, episodio? | testimonianza?}  cancella davvero, solo il proprietario
   GET  /stato
-La ricerca è mista: per significato (multilingual-e5-small su processore + sqlite-vec) e per parole
-(FTS5), unite per posizione (reciprocal rank fusion). Solo testimonianze ancora valide.
+La ricerca è mista: per significato (multilingual-e5-small su processore + pgvector) e per parole
+(tsvector), unite per posizione (reciprocal rank fusion). Solo testimonianze ancora valide.
 """
 from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
-import sqlite3
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
 
-QUI = os.path.dirname(os.path.abspath(__file__))
 from .. import casa
+from . import postgres
 
 MODELLI = casa.MODELLI_SIGNIFICATI
 os.environ["HF_HUB_OFFLINE"] = "1"
-FILE_DB = casa.dati("memoria.db")
 PORTA = int(os.environ.get("JANICE_MEMORIA_PORTA", "8765"))
 SPAZI = casa.SPAZI
 DIM = 384
@@ -47,6 +47,11 @@ _NOMI_DI_CASA = {*casa.PERSONE, *(n.lower() for n in casa.nomi()), "janice"}
 
 def adesso() -> str:
     return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def vettore(v) -> str:
+    """Un vettore come lo legge pgvector. 9 cifre bastano a riavere lo stesso float32."""
+    return "[" + ",".join(f"{x:.9g}" for x in np.asarray(v, np.float32)) + "]"
 
 
 class Significati:
@@ -77,134 +82,163 @@ class Significati:
         return (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float32)
 
 
-class Memoria:
-    def __init__(self, file_db=FILE_DB, significati=None):
-        import sqlite_vec
-        os.makedirs(os.path.dirname(file_db) or ".", exist_ok=True)
-        self.db = sqlite3.connect(file_db, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self.db.enable_load_extension(True)
-        sqlite_vec.load(self.db)
-        self.db.enable_load_extension(False)
-        self.db.executescript(open(os.path.join(QUI, "schema.sql"), encoding="utf-8").read())
-        self.db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS significati_testimonianze USING vec0(embedding float[{DIM}])")
-        self._aggiorna_schema()
-        self.db.commit()
-        self.sig = significati or Significati()
-        self.lock = threading.Lock()
+_CONDIVISO: Significati | None = None
+_LOCK_CONDIVISO = threading.Lock()
 
-    def _aggiorna_schema(self):
-        """Colonne nate dopo (memoria delle conversazioni): si aggiungono
-        a una memoria vecchia senza toccare ciò che c'è."""
-        colonne = lambda t: {r[1] for r in self.db.execute(f"PRAGMA table_info({t})")}
-        for nome, tipo in (("riassunto", "TEXT"), ("da_rileggere", "TEXT"), ("riletto", "TEXT")):
-            if nome not in colonne("episodi"):
-                self.db.execute(f"ALTER TABLE episodi ADD COLUMN {nome} {tipo}")
-        if "delicato" not in colonne("testimonianze"):
-            self.db.execute("ALTER TABLE testimonianze ADD COLUMN delicato INTEGER NOT NULL DEFAULT 0")
-        self.db.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS significati_episodi USING vec0(embedding float[{DIM}])")
+
+def modello_condiviso() -> Significati:
+    """Un solo modello dei significati per processo: lo usano la memoria, il System One e l'enciclopedia."""
+    global _CONDIVISO
+    with _LOCK_CONDIVISO:
+        if _CONDIVISO is None:
+            _CONDIVISO = Significati()
+        return _CONDIVISO
+
+
+class Memoria:
+    def __init__(self, base: str | None = None, significati=None):
+        """base: il nome della base principale (quella degli ospiti si chiama come lei, più «_ospiti»)."""
+        postgres.avvia()
+        principale, ospiti = postgres.nomi_basi(base)
+        self.casa_db = postgres.connetti(principale)
+        self.ospiti_db = postgres.connetti(ospiti, ospiti=True)
+        self.sig = significati or modello_condiviso()
+        self.lock = threading.RLock()
+
+    # ------------------------------------------------------------------ quale base
+
+    def _per_spazio(self, spazio):
+        assert spazio in SPAZI, spazio
+        return self.ospiti_db if spazio == "ospiti" else self.casa_db
+
+    def _per_numero(self, n):
+        return self.ospiti_db if int(n) > postgres.OSPITI_DA else self.casa_db
+
+    def _per_spazi(self, spazi):
+        """La base di una ricerca. Gli ospiti non si cercano mai insieme agli altri spazi (base isolata)."""
+        spazi = [s for s in spazi if s in SPAZI]
+        if "ospiti" in spazi and len(spazi) > 1:
+            raise ValueError("lo spazio ospiti si cerca da solo")
+        return (self.ospiti_db if spazi == ["ospiti"] else self.casa_db), spazi
+
+    def _q(self, db, sql, args=()):
+        with self.lock:
+            return db.execute(sql, args).fetchall()
+
+    def _uno(self, db, sql, args=()):
+        with self.lock:
+            return db.execute(sql, args).fetchone()
 
     # ------------------------------------------------------------------ ciò che esiste
 
-    def esistente(self, spazio, nome, tipo="persona") -> int:
+    def esistente(self, spazio, nome, tipo="persona", db=None) -> int:
+        db = db or self._per_spazio(spazio)
         nome = nome.strip()
-        r = self.db.execute("SELECT id FROM esistenti WHERE spazio=? AND lower(nome)=lower(?)", (spazio, nome)).fetchone()
+        r = db.execute("SELECT id FROM esistenti WHERE spazio=%s AND lower(nome)=lower(%s) ORDER BY id LIMIT 1",
+                       (spazio, nome)).fetchone()
         if r:
             return r["id"]
-        return self.db.execute("INSERT INTO esistenti (spazio, tipo, nome, creato) VALUES (?,?,?,?)",
-                               (spazio, tipo, nome, adesso())).lastrowid
+        return db.execute("INSERT INTO esistenti (spazio, tipo, nome, creato) VALUES (%s,%s,%s,%s) RETURNING id",
+                          (spazio, tipo, nome, adesso())).fetchone()["id"]
 
     # ------------------------------------------------------------------ episodi
 
     def inizia_episodio(self, spazio, canale="voce", stanza=None, partecipanti=()) -> int:
-        assert spazio in SPAZI, spazio
-        with self.lock, self.db:
-            e = self.db.execute("INSERT INTO episodi (spazio, inizio, canale, stanza) VALUES (?,?,?,?)",
-                                (spazio, adesso(), canale, stanza)).lastrowid
+        db = self._per_spazio(spazio)
+        with self.lock, db.transaction():
+            e = db.execute("INSERT INTO episodi (spazio, inizio, canale, stanza) VALUES (%s,%s,%s,%s) RETURNING id",
+                           (spazio, adesso(), canale, stanza)).fetchone()["id"]
             for p in partecipanti:
-                x = self.esistente(spazio, p["nome"], p.get("tipo", "persona"))
-                self.db.execute("INSERT OR IGNORE INTO partecipanti VALUES (?,?,?)", (e, x, p.get("certezza", "non_verificata")))
+                x = self.esistente(spazio, p["nome"], p.get("tipo", "persona"), db)
+                db.execute("INSERT INTO partecipanti VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                           (e, x, p.get("certezza", "non_verificata")))
             return e
 
     def battuta(self, episodio, chi, testo, lingua="it") -> int:
-        with self.lock, self.db:
+        db = self._per_numero(episodio)
+        with self.lock, db.transaction():
             sp = self._spazio_episodio(episodio)
-            x = self.esistente(sp, chi, "janice" if chi.lower() == "janice" else "persona")
-            n = self.db.execute("SELECT coalesce(max(n), 0) + 1 FROM battute WHERE episodio=?", (episodio,)).fetchone()[0]
-            b = self.db.execute("INSERT INTO battute (episodio, n, chi, ora, testo, lingua) VALUES (?,?,?,?,?,?)",
-                                (episodio, n, x, adesso(), testo, lingua)).lastrowid
-            self.db.execute("INSERT INTO parole_battute (rowid, testo) VALUES (?,?)", (b, testo))
-            return b
+            x = self.esistente(sp, chi, "janice" if chi.lower() == "janice" else "persona", db)
+            n = db.execute("SELECT coalesce(max(n), 0) + 1 AS n FROM battute WHERE episodio=%s", (episodio,)).fetchone()["n"]
+            return db.execute("INSERT INTO battute (episodio, n, chi, ora, testo, lingua) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",
+                              (episodio, n, x, adesso(), testo, lingua)).fetchone()["id"]
 
     def chiudi_episodio(self, episodio):
-        with self.lock, self.db:
-            self.db.execute("UPDATE episodi SET fine=? WHERE id=? AND fine IS NULL", (adesso(), episodio))
+        with self.lock:
+            self._per_numero(episodio).execute("UPDATE episodi SET fine=%s WHERE id=%s AND fine IS NULL", (adesso(), episodio))
 
     def leggi_episodio(self, episodio) -> list[dict]:
         q = """SELECT b.id, b.n, e.nome AS chi, b.testo, b.ora FROM battute b JOIN esistenti e ON e.id=b.chi
-               WHERE b.episodio=? ORDER BY b.n"""
-        return [dict(r) for r in self.db.execute(q, (episodio,))]
+               WHERE b.episodio=%s ORDER BY b.n"""
+        return self._q(self._per_numero(episodio), q, (episodio,))
+
+    def persona_episodio(self, episodio) -> str | None:
+        """La prima persona che partecipa all'episodio (per la rilettura)."""
+        r = self._uno(self._per_numero(episodio),
+                      """SELECT x.nome FROM partecipanti p JOIN esistenti x ON x.id = p.esistente
+                         WHERE p.episodio=%s AND x.tipo='persona' ORDER BY x.id LIMIT 1""", (episodio,))
+        return r["nome"] if r else None
 
     def riassunto(self, episodio, testo: str):
         """Il filo del discorso di un episodio, in poche frasi. Si cerca per significato come i fatti."""
         v = self.sig([testo])[0]
-        with self.lock, self.db:
-            self.db.execute("UPDATE episodi SET riassunto=? WHERE id=?", (testo, episodio))
-            self.db.execute("DELETE FROM significati_episodi WHERE rowid=?", (episodio,))
-            self.db.execute("INSERT INTO significati_episodi (rowid, embedding) VALUES (?,?)", (episodio, v.tobytes()))
+        with self.lock:
+            self._per_numero(episodio).execute("UPDATE episodi SET riassunto=%s, significato=%s::vector WHERE id=%s",
+                                               (testo, vettore(v), episodio))
 
     def cerca_episodi(self, testo, spazi, quante=2, escludi=()) -> list[dict]:
         """Gli episodi con riassunto più vicini per significato, negli spazi indicati."""
-        spazi = [s for s in spazi if s in SPAZI]
+        db, spazi = self._per_spazi(spazi)
         if not spazi or not testo.strip():
             return []
         v = self.sig([testo], domanda=True)[0]
-        righe = self.db.execute(
-            f"""SELECT e.id, e.spazio, e.inizio, e.riassunto FROM
-                (SELECT rowid, distance FROM significati_episodi WHERE embedding MATCH ? AND k = 30) s
-                JOIN episodi e ON e.id = s.rowid WHERE e.spazio IN ({",".join("?" * len(spazi))}) ORDER BY s.distance""",
-            (v.tobytes(), *spazi)).fetchall()
-        return [dict(r) for r in righe if r["id"] not in escludi][:quante]
+        # Come prima: i 30 riassunti più vicini di tutta la base, poi solo quelli degli spazi chiesti.
+        righe = self._q(db, """SELECT id, spazio, inizio, riassunto FROM
+                                 (SELECT id, spazio, inizio, riassunto, significato <-> %s::vector AS d FROM episodi
+                                  WHERE significato IS NOT NULL ORDER BY d, id DESC LIMIT 30) s
+                               WHERE spazio = ANY(%s) ORDER BY d, id DESC""", (vettore(v), spazi))
+        return [r for r in righe if r["id"] not in escludi][:quante]
 
     def ultimi_episodi(self, spazi, quante=1, escludi=()) -> list[dict]:
-        spazi = [s for s in spazi if s in SPAZI]
+        db, spazi = self._per_spazi(spazi)
         if not spazi:
             return []
-        righe = self.db.execute(
-            f"""SELECT id, spazio, inizio, riassunto FROM episodi WHERE riassunto IS NOT NULL
-                AND (SELECT count(*) FROM battute b WHERE b.episodio = episodi.id) >= 6       -- non un semplice saluto
-                AND spazio IN ({",".join("?" * len(spazi))}) ORDER BY inizio DESC LIMIT ?""", (*spazi, quante + len(escludi)))
-        return [dict(r) for r in righe if r["id"] not in escludi][:quante]
+        righe = self._q(db, """SELECT id, spazio, inizio, riassunto FROM episodi WHERE riassunto IS NOT NULL
+                               AND (SELECT count(*) FROM battute b WHERE b.episodio = episodi.id) >= 6  -- non un semplice saluto
+                               AND spazio = ANY(%s) ORDER BY inizio DESC LIMIT %s""", (spazi, quante + len(escludi)))
+        return [r for r in righe if r["id"] not in escludi][:quante]
 
     def metti_in_coda(self, episodio, motivo: str):
         """Da rileggere con calma di notte."""
-        with self.lock, self.db:
-            self.db.execute("UPDATE episodi SET da_rileggere=?, riletto=NULL WHERE id=?", (motivo, episodio))
+        with self.lock:
+            self._per_numero(episodio).execute("UPDATE episodi SET da_rileggere=%s, riletto=NULL WHERE id=%s", (motivo, episodio))
 
     def da_rileggere(self, tutti=False) -> list[dict]:
-        q = "SELECT id, spazio, inizio, da_rileggere FROM episodi WHERE fine IS NOT NULL"
+        q = "SELECT id, spazio, inizio, da_rileggere, riletto FROM episodi WHERE fine IS NOT NULL"
         q += "" if tutti else " AND da_rileggere IS NOT NULL AND riletto IS NULL"
-        return [dict(r) for r in self.db.execute(q + " ORDER BY inizio")]
+        righe = self._q(self.casa_db, q) + self._q(self.ospiti_db, q)
+        return sorted(righe, key=lambda r: (r["inizio"], r["id"]))
 
     def segna_riletto(self, episodio):
-        with self.lock, self.db:
-            self.db.execute("UPDATE episodi SET riletto=? WHERE id=?", (adesso(), episodio))
+        with self.lock:
+            self._per_numero(episodio).execute("UPDATE episodi SET riletto=%s WHERE id=%s", (adesso(), episodio))
 
     def fatti_episodio(self, episodio) -> list[dict]:
-        return [dict(r) for r in self.db.execute(
-            "SELECT id, testo, delicato FROM testimonianze WHERE episodio=? AND superata_da IS NULL ORDER BY id", (episodio,))]
+        return self._q(self._per_numero(episodio),
+                       "SELECT id, testo, delicato FROM testimonianze WHERE episodio=%s AND superata_da IS NULL ORDER BY id",
+                       (episodio,))
 
     def parole_scoperte(self, episodio) -> int:
         """System One: quante parole di chi parla non sono finite in nessun fatto dell'episodio."""
         from ..modelli.sistema_uno import scoperte
-        frasi = [r[0] for r in self.db.execute(
-            """SELECT b.testo FROM battute b JOIN esistenti x ON x.id = b.chi
-               WHERE b.episodio=? AND x.tipo != 'janice' ORDER BY b.n""", (episodio,))]
+        frasi = [r["testo"] for r in self._q(self._per_numero(episodio),
+                 """SELECT b.testo FROM battute b JOIN esistenti x ON x.id = b.chi
+                    WHERE b.episodio=%s AND x.tipo != 'janice' ORDER BY b.n""", (episodio,))]
         fatti = [f["testo"] for f in self.fatti_episodio(episodio) if not f["testo"].startswith("[da migliorare")]
         return scoperte(frasi, fatti, self.sig)
 
     def _spazio_episodio(self, episodio) -> str:
-        r = self.db.execute("SELECT spazio FROM episodi WHERE id=?", (episodio,)).fetchone()
+        r = self._uno(self._per_numero(episodio), "SELECT spazio FROM episodi WHERE id=%s", (episodio,))
         if not r:
             raise ValueError(f"episodio {episodio} inesistente")
         return r["spazio"]
@@ -212,102 +246,128 @@ class Memoria:
     # ------------------------------------------------------------------ testimonianze
 
     def testimonianza(self, spazio, autore, testo, episodio, soggetto=None, battuta=None, delicato=False) -> int:
-        assert spazio in SPAZI, spazio
+        db = self._per_spazio(spazio)
         if self._spazio_episodio(episodio) != spazio:
             raise ValueError("la testimonianza deve stare nello spazio del suo episodio")
         v = self.sig([testo])[0]
-        with self.lock, self.db:
-            a = self.esistente(spazio, autore, "janice" if autore.lower() == "janice" else "persona")
-            s = self.esistente(spazio, soggetto, "altro" if soggetto.lower() != autore.lower() else "persona") if soggetto else None
-            t = self.db.execute("""INSERT INTO testimonianze (spazio, autore, soggetto, testo, episodio, battuta, valida_da, delicato)
-                                   VALUES (?,?,?,?,?,?,?,?)""",
-                                (spazio, a, s, testo, episodio, battuta, adesso(), 1 if delicato else 0)).lastrowid
-            self.db.execute("INSERT INTO parole_testimonianze (rowid, testo) VALUES (?,?)", (t, testo))
-            self.db.execute("INSERT INTO significati_testimonianze (rowid, embedding) VALUES (?,?)", (t, v.tobytes()))
-            return t
+        with self.lock, db.transaction():
+            a = self.esistente(spazio, autore, "janice" if autore.lower() == "janice" else "persona", db)
+            s = self.esistente(spazio, soggetto, "altro" if soggetto.lower() != autore.lower() else "persona", db) if soggetto else None
+            return db.execute("""INSERT INTO testimonianze (spazio, autore, soggetto, testo, episodio, battuta, valida_da,
+                                                            delicato, significato)
+                                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::vector) RETURNING id""",
+                              (spazio, a, s, testo, episodio, battuta, adesso(), bool(delicato), vettore(v))).fetchone()["id"]
 
     def supera(self, id, per=None, da=None):
         """Segna superata una testimonianza. Resta conservata (02, blocco 5)."""
-        with self.lock, self.db:
-            self.db.execute("UPDATE testimonianze SET superata_da=?, superata_per=? WHERE id=? AND superata_da IS NULL",
-                            (da or adesso(), per, id))
+        with self.lock:
+            self._per_numero(id).execute(
+                "UPDATE testimonianze SET superata_da=%s, superata_per=%s WHERE id=%s AND superata_da IS NULL",
+                (da or adesso(), per, id))
 
     def cerca(self, testo, spazi, quante=6) -> list[dict]:
         """Ricerca mista tra le testimonianze ancora valide degli spazi indicati."""
-        spazi = [s for s in spazi if s in SPAZI]
+        db, spazi = self._per_spazi(spazi)
         if not spazi or not testo.strip():
             return []
-        segnaposto = ",".join("?" * len(spazi))
         v = self.sig([testo], domanda=True)[0]
         punti: dict[int, float] = {}
         richiamati = set()     # nominati con le parole di chi parla: le cose delicate entrano solo così
-        vicini = self.db.execute(
-            f"""SELECT t.id FROM (SELECT rowid, distance FROM significati_testimonianze WHERE embedding MATCH ? AND k = 80) s
-                JOIN testimonianze t ON t.id = s.rowid
-                WHERE t.superata_da IS NULL AND t.spazio IN ({segnaposto}) ORDER BY s.distance""",
-            (v.tobytes(), *spazi)).fetchall()
+        # Come prima della migrazione: gli 80 più vicini di tutta la base, poi solo i validi degli spazi chiesti.
+        # A pari distanza (fatti doppi) prima il più recente.
+        vicini = self._q(db, """SELECT id FROM (SELECT id, spazio, superata_da, significato <-> %s::vector AS d
+                                               FROM testimonianze WHERE significato IS NOT NULL ORDER BY d, id DESC LIMIT 80) s
+                                WHERE superata_da IS NULL AND spazio = ANY(%s) ORDER BY d, id DESC""", (vettore(v), spazi))
         for i, r in enumerate(vicini):
             punti[r["id"]] = punti.get(r["id"], 0) + 1 / (60 + i)
-        parole = " OR ".join(f'"{p}"' for p in _parole(testo))
-        if parole:
-            for i, r in enumerate(self.db.execute(
-                    f"""SELECT t.id FROM parole_testimonianze p JOIN testimonianze t ON t.id = p.rowid
-                        WHERE parole_testimonianze MATCH ? AND t.superata_da IS NULL AND t.spazio IN ({segnaposto})
-                        ORDER BY rank LIMIT 50""", (parole, *spazi))):
-                punti[r["id"]] = punti.get(r["id"], 0) + 1 / (60 + i)
+        parole = _parole(testo)
+        lessemi = self._lessemi(db, parole)
+        for i, t in enumerate(self._bm25(db, [l for l in lessemi if l], spazi)):
+            punti[t] = punti.get(t, 0) + 1 / (60 + i)
         # Nominato: una parola di chi parla (non un nome di casa, che sta in quasi ogni fatto) è nel testo del ricordo.
         # Solo le parole, non la vicinanza di significato: il modello dei significati avvicina troppo frasi diverse
         # (misurato: «piace il giallo» e «piace il verde» stanno a 0,97).
-        richiamo = " OR ".join(f'"{p}"' for p in _parole(testo) if p not in _NOMI_DI_CASA)
+        richiamo = [l for p, l in zip(parole, lessemi) if l and p not in _NOMI_DI_CASA]
         if richiamo:
-            richiamati |= {r["id"] for r in self.db.execute(
-                f"""SELECT t.id FROM parole_testimonianze p JOIN testimonianze t ON t.id = p.rowid
-                    WHERE parole_testimonianze MATCH ? AND t.spazio IN ({segnaposto})""", (richiamo, *spazi))}
+            richiamati |= {r["id"] for r in self._q(
+                db, f"SELECT id FROM testimonianze WHERE parole @@ {_TSQUERY} AND spazio = ANY(%s)", (richiamo, spazi))}
         migliori = sorted(punti, key=punti.get, reverse=True)[:quante]
         if not migliori:
             return []
-        righe = {r["id"]: dict(r) for r in self.db.execute(
-            f"""SELECT t.id, t.spazio, t.testo, t.valida_da, t.episodio, t.delicato, a.nome AS autore, s.nome AS soggetto
-                FROM testimonianze t JOIN esistenti a ON a.id = t.autore LEFT JOIN esistenti s ON s.id = t.soggetto
-                WHERE t.id IN ({",".join("?" * len(migliori))})""", migliori)}
+        righe = {r["id"]: r for r in self._q(
+            db, """SELECT t.id, t.spazio, t.testo, t.valida_da, t.episodio, t.delicato, a.nome AS autore, s.nome AS soggetto
+                   FROM testimonianze t JOIN esistenti a ON a.id = t.autore LEFT JOIN esistenti s ON s.id = t.soggetto
+                   WHERE t.id = ANY(%s)""", (migliori,))}
         return [dict(righe[i], richiamato=i in richiamati) for i in migliori]
+
+    def _lessemi(self, db, parole: list[str]) -> list[str | None]:
+        """Ogni parola come la scrive l'indice (minuscola, senza accenti). None se non diventa una parola sola."""
+        if not parole:
+            return []
+        righe = self._q(db, """SELECT array(SELECT lexeme FROM unnest(to_tsvector('janice',
+                                   regexp_replace(p, '[^[:alnum:]]+', ' ', 'g')))) AS l
+                               FROM unnest(%s::text[]) WITH ORDINALITY u(p, o) ORDER BY o""", (parole,))
+        return [r["l"][0] if len(r["l"]) == 1 else None for r in righe]
+
+    def _bm25(self, db, lessemi: list[str], spazi, limite=50) -> list[int]:
+        """Le testimonianze valide che contengono almeno una delle parole, ordinate con bm25 come faceva FTS5
+        (k1 1,2, b 0,75; frequenze e lunghezza media su tutta la base, anche le superate)."""
+        if not lessemi:
+            return []
+        k1, b = 1.2, 0.75
+        st = self._uno(db, "SELECT count(*) AS n, coalesce(sum(lunghezza), 0) AS parole FROM testimonianze")
+        if not st["n"]:
+            return []
+        media = st["parole"] / st["n"]
+        presenze = {r["l"]: r["n"] for r in self._q(
+            db, "SELECT l, (SELECT count(*) FROM testimonianze WHERE parole @@ quote_literal(l)::tsquery) AS n "
+                "FROM unnest(%s::text[]) l", (sorted(set(lessemi)),))}
+        idf = {l: max(math.log((st["n"] - n + 0.5) / (n + 0.5)), 0) or 1e-6 for l, n in presenze.items()}
+        righe = self._q(db, f"""SELECT id, lunghezza, array(SELECT coalesce((SELECT cardinality(u.positions)
+                                       FROM unnest(parole) u WHERE u.lexeme = x.l), 0)
+                                   FROM unnest(%s::text[]) WITH ORDINALITY x(l, o) ORDER BY x.o) AS f
+                               FROM testimonianze WHERE parole @@ {_TSQUERY}
+                               AND superata_da IS NULL AND spazio = ANY(%s)""", (lessemi, lessemi, spazi))
+        punti = {r["id"]: sum(idf[l] * f * (k1 + 1) / (f + k1 * (1 - b + b * r["lunghezza"] / media))
+                              for l, f in zip(lessemi, r["f"])) for r in righe}
+        return sorted(punti, key=lambda i: (-punti[i], i))[:limite]
 
     # ------------------------------------------------------------------ cancellare davvero
 
     def cancella(self, spazio, chi, episodio=None, testimonianza=None):
         """Solo il proprietario dello spazio cancella (02, blocco 5). Il proprietario di uno spazio
-        personale è la persona con la stessa chiave (persone.json); comune e ospiti per ora non si cancellano da qui."""
+        personale è la persona con la stessa chiave (persone.json); comune e ospiti per ora non si cancellano da qui.
+        Le parole e i significati stanno nelle stesse righe: spariscono con loro."""
         if spazio not in casa.PERSONE or chi.lower() != spazio:
             raise PermissionError("può cancellare solo il proprietario dello spazio")
-        with self.lock, self.db:
+        db = self.casa_db
+        with self.lock, db.transaction():
             if testimonianza:
-                ids = [testimonianza]
+                db.execute("DELETE FROM testimonianze WHERE id=%s AND spazio=%s", (testimonianza, spazio))
             elif episodio:
                 if self._spazio_episodio(episodio) != spazio:
                     raise PermissionError("episodio di un altro spazio")
-                ids = [r[0] for r in self.db.execute("SELECT id FROM testimonianze WHERE episodio=?", (episodio,))]
-                for b in self.db.execute("SELECT id, testo FROM battute WHERE episodio=?", (episodio,)).fetchall():
-                    self.db.execute("INSERT INTO parole_battute (parole_battute, rowid, testo) VALUES ('delete', ?, ?)",
-                                    (b["id"], b["testo"]))
-            else:
-                return
-            for t in ids:
-                r = self.db.execute("SELECT spazio, testo FROM testimonianze WHERE id=?", (t,)).fetchone()
-                if not r or r["spazio"] != spazio:
-                    continue
-                self.db.execute("INSERT INTO parole_testimonianze (parole_testimonianze, rowid, testo) VALUES ('delete', ?, ?)",
-                                (t, r["testo"]))
-                self.db.execute("DELETE FROM significati_testimonianze WHERE rowid=?", (t,))
-                self.db.execute("DELETE FROM testimonianze WHERE id=?", (t,))
-            if episodio:
-                self.db.execute("DELETE FROM significati_episodi WHERE rowid=?", (episodio,))
-                self.db.execute("DELETE FROM episodi WHERE id=?", (episodio,))
+                db.execute("DELETE FROM testimonianze WHERE episodio=%s AND spazio=%s", (episodio, spazio))
+                db.execute("DELETE FROM episodi WHERE id=%s", (episodio,))      # battute e partecipanti a cascata
 
     def stato(self) -> dict:
-        c = lambda q: self.db.execute(q).fetchone()[0]
-        return {"episodi": c("SELECT count(*) FROM episodi"), "battute": c("SELECT count(*) FROM battute"),
-                "testimonianze_valide": c("SELECT count(*) FROM testimonianze WHERE superata_da IS NULL"),
-                "testimonianze_superate": c("SELECT count(*) FROM testimonianze WHERE superata_da IS NOT NULL")}
+        totale = dict(episodi=0, battute=0, testimonianze_valide=0, testimonianze_superate=0)
+        for db in (self.casa_db, self.ospiti_db):
+            r = self._uno(db, """SELECT (SELECT count(*) FROM episodi) AS episodi, (SELECT count(*) FROM battute) AS battute,
+                                 (SELECT count(*) FROM testimonianze WHERE superata_da IS NULL) AS testimonianze_valide,
+                                 (SELECT count(*) FROM testimonianze WHERE superata_da IS NOT NULL) AS testimonianze_superate""")
+            for k in totale:
+                totale[k] += r[k]
+        return totale
+
+    def chiudi_basi(self):
+        """Chiude i collegamenti (non si chiama chiudi: quello di MemoriaRemota spegne il servizio)."""
+        self.casa_db.close()
+        self.ospiti_db.close()
+
+
+# Una tsquery «o l'una o l'altra» fatta di parole già normalizzate (un elenco passato come parametro).
+_TSQUERY = "(SELECT string_agg(quote_literal(x), ' | ') FROM unnest(%s::text[]) x)::tsquery"
 
 
 def _parole(t: str) -> list[str]:

@@ -9,7 +9,9 @@ e stanno nella cartella di casa, indicata da JANICE_CASA. Il codice non contiene
   persone.json           chi vive in casa: nomi e regole di ogni spazio personale (vedi persone(), qui sotto)
   capacita.json          quale motore serve ogni capacità (se manca, quella di esempio nel codice)
   livelli.json           livello di ogni azione, deciso dagli utenti (se manca: tutte «propone»)
-  dati/                  memoria.db, spesa.json, promemoria.json
+  dati/                  spesa.json, promemoria.json, copie-memoria/ (copie di sicurezza della memoria)
+  postgres/              i dati di Postgres: la memoria (memoria/postgres.py)
+  credenziali/           postgres.json (utenti e password del database), Google...
   registri/<spazio>/     azioni.jsonl, uno per spazio (decisione del 10/12/2026, condizione 5)
   identita.json          utenti Windows → persone (riconoscimento della macchina)
   voci/<persona>/        impronta.npz: l'impronta della voce (solo vettori, mai audio; dato biometrico)

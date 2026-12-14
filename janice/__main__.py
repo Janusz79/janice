@@ -27,9 +27,13 @@ MODI = {
     "memoria": ("janice.memoria.memoria", "la memoria come servizio locale"),
     "rileggi": ("janice.memoria.rileggi", "rilegge con calma le conversazioni messe da parte (di notte)"),
     "importa-memoria": ("janice.memoria.importa", "porta nella memoria i ricordi di un'altra memoria"),
+    "postgres": ("janice.memoria.postgres", "il database della memoria: prepara, avvia, ferma, stato, copia, migra"),
     "google": ("janice.uscita.google", "l'account Google: collega, stato, sincronizza, scollega"),
+    "posta-janice": ("janice.uscita.posta_janice", "la casella email di Janice: collega, stato, sincronizza, scollega"),
     "strato": ("janice.modelli.strato", "lo strato dei modelli come servizio locale"),
     "collaudo": (os.path.join(CODICE, "collaudo", "senza_gpu.py"), "collaudo del giro intero senza scheda video"),
+    "collaudo-quarantena": (os.path.join(CODICE, "collaudo", "quarantena.py"), "collaudo del lettore in quarantena delle mail"),
+    "collaudo-difese": (os.path.join(CODICE, "collaudo", "difese.py"), "collaudo delle difese contro il testo scritto da altri"),
 }
 
 

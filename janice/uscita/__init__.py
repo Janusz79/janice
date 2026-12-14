@@ -5,7 +5,8 @@
 Prima versione (piano del System 3 «internet-lettura», primo passo: Wikipedia e meteo). Regole di questa versione, proposte dal piano:
   * solo richieste GET in https, solo verso gli indirizzi ammessi in uscita.json nella casa
     (elenco vuoto = non esce nulla); tutto il resto si rifiuta, e il rifiuto si registra;
-  * tempo massimo 10 s, risposta al massimo 200 kB;
+  * tempo massimo 10 s, risposta al massimo 200 kB; per un indirizzo si può alzare in uscita.json («massimi_kb»,
+    per esempio per leggere intere le voci lunghe di Wikipedia);
   * se la domanda contiene il nome di una persona della casa o della memoria, non esce: sostituirlo
     toglierebbe il senso alla ricerca, e allora resta in casa (principio 7);
   * niente uscite dallo spazio ospiti, né da quello di chi non ha ancora deciso le regole dei suoi dati;
@@ -17,7 +18,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import ssl
 import urllib.parse
 import urllib.request
@@ -30,7 +30,8 @@ MASSIMO = 200_000
 PREDEFINITA = {
     "_nota": "Indirizzi verso cui Janice può fare richieste (solo lettura). Elenco vuoto = non esce nulla. "
              "contatto: un indirizzo o una pagina per l'intestazione User-Agent, come chiede Wikimedia.",
-    "ammessi": ["it.wikipedia.org", "en.wikipedia.org", "api.open-meteo.com", "geocoding-api.open-meteo.com"],
+    "ammessi": ["it.wikipedia.org", "en.wikipedia.org", "api.open-meteo.com", "geocoding-api.open-meteo.com",
+                "ensemble-api.open-meteo.com"],
     "contatto": "",
 }
 SPAZI_CHIUSI = {"ospiti": "lo spazio ospiti non esce verso internet",
@@ -53,14 +54,19 @@ def configurazione() -> dict:
 def nomi_di_persone() -> set[str]:
     """I nomi da non far uscire: le persone di casa e quelle che la memoria conosce."""
     nomi = {*casa.PERSONE, *(n.lower() for n in casa.nomi())}
-    db = casa.dati("memoria.db")
-    if os.path.exists(db):
-        try:
-            c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-            nomi |= {n.strip().lower() for (n,) in c.execute("SELECT DISTINCT nome FROM esistenti WHERE tipo = 'persona'") if n}
-            c.close()
-        except sqlite3.Error:
-            pass
+    try:
+        import psycopg
+        from ..memoria import postgres
+    except ImportError:                    # senza memoria restano i nomi di casa
+        return {n for n in nomi if n and n not in ("janice", "ospite")}
+    try:                                   # entrambe le basi: anche i nomi conosciuti come ospiti non devono uscire
+        postgres.avvia()
+        for base, ospiti in zip(postgres.nomi_basi(), (False, True)):
+            with postgres.connetti(base, ospiti=ospiti, sola_lettura=True) as c:
+                nomi |= {r["nome"].strip().lower() for r in
+                         c.execute("SELECT DISTINCT nome FROM esistenti WHERE tipo = 'persona'").fetchall() if r["nome"]}
+    except (OSError, psycopg.Error):
+        pass
     return {n for n in nomi if n and n not in ("janice", "ospite")}
 
 
@@ -85,14 +91,22 @@ def _contesto() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-def _apri(url: str, intestazioni: dict) -> bytes:
+def _apri(url: str, intestazioni: dict, massimo: int = MASSIMO) -> bytes:
     """La sola connessione verso fuori. Il collaudo la sostituisce con una finta."""
     r = urllib.request.Request(url, headers=intestazioni, method="GET")
     with urllib.request.urlopen(r, timeout=TEMPO, context=_contesto()) as h:
-        dati = h.read(MASSIMO + 1)
-    if len(dati) > MASSIMO:
+        dati = h.read(massimo + 1)
+    if len(dati) > massimo:
         raise UscitaRifiutata("risposta troppo grande")
     return dati
+
+
+def _massimo(conf: dict, indirizzo: str) -> int:
+    """Il limite della risposta per un indirizzo: 200 kB, salvo eccezioni scritte in uscita.json (massimi_kb)."""
+    try:
+        return int(float((conf.get("massimi_kb") or {}).get(indirizzo, MASSIMO / 1000)) * 1000)
+    except (TypeError, ValueError):
+        return MASSIMO
 
 
 def esci(url: str, *, spazio: str, strumento: str, domanda: str, causa: str | None = None) -> dict:
@@ -114,7 +128,7 @@ def esci(url: str, *, spazio: str, strumento: str, domanda: str, causa: str | No
         raise
     agente = "Janice/0.1 (assistente di casa)" + (f" ({conf['contatto']})" if conf.get("contatto") else "")
     try:
-        dati = _apri(url, {"User-Agent": agente, "Accept": "application/json"})
+        dati = _apri(url, {"User-Agent": agente, "Accept": "application/json"}, _massimo(conf, u.hostname))
         risposta = json.loads(dati)
     except (OSError, ValueError, UscitaRifiutata) as e:
         _registra(spazio, esito="errore", motivo=str(e)[:200], **base)

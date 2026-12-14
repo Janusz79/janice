@@ -27,8 +27,9 @@ identification and memory search run on the same machine. The design rests on th
 - **Speaker identification.** At the keyboard, the Windows user maps to a person. By voice, a speaker embedding is
   compared with the household's enrolled voice prints, on the CPU. Raw audio is never stored.
 - **Persistent memory.** Each conversation is stored as an episode. The model extracts the facts worth keeping, and
-  relevant facts are retrieved in later conversations. Hybrid search (semantic and keyword) uses SQLite, sqlite-vec and
-  multilingual-e5-small. Conversations where too much was left out are reprocessed overnight.
+  relevant facts are retrieved in later conversations. Hybrid search (semantic and keyword) uses PostgreSQL with
+  pgvector and multilingual-e5-small. Guests' memories live in a separate database. Conversations where too much was
+  left out are reprocessed overnight.
 - **Graduated autonomy.** Every tool that changes something (shopping list, reminders, improvement notes) goes through
   a single block, with three levels per action: propose, act after confirmation, act on its own. Each action starts at
   "propose", and the household raises the level one action at a time. Every proposal, confirmation and execution is
@@ -42,6 +43,15 @@ identification and memory search run on the same machine. The design rests on th
 - **Google Calendar, kept at home.** Read and write access through OAuth on the PC, with the token encrypted by Windows.
   Calendars are copied into the home folder, each into the data space it belongs to; new appointments need a
   confirmation. Only people enabled in `persone.json` can connect an account.
+- **Gmail, read-only, kept at home.** Mail is copied into the owner's data space and searched there; attachments are
+  downloaded only when asked for. Personal data asked for by an unrecognized voice needs the owner's confirmation.
+- **Janice's own mailbox.** IMAP/SMTP, copied into the shared space. Automated mail is filed on its own; Janice
+  answers by herself only in a closed list of cases, with fixed wording written by the program, and with limits per
+  sender and per day. Mail from outside is first read by a quarantined model with no tools, which returns a fixed
+  summary. Writing to a new address needs approval from the app.
+- **Defenses against text written by others.** Mail, calendar entries and Wikipedia reach the model only inside a
+  fixed frame with their source. A rule-based detector flags instruction-like text and logs it, and an action whose
+  parameters come only from outside text never runs on its own.
 - **Supervised self-improvement.** Improvement notes are exported overnight with names pseudonymized. An external model
   drafts a plan, and nothing runs until a person approves it.
 
@@ -57,9 +67,9 @@ session every interface uses.
 | 2 Identity | `janice.identita` | Windows user → person (certain); voice → person (`voce.py`, on the CPU); paired phones, with signatures checked against public keys only (`telefoni.py`, `firma.py`) |
 | 3 Orchestrator | `janice.orchestratore` | One request to the model; the program writes the sentences about actions |
 | 4 Model layer | `janice.modelli` | Capabilities → engines (Ollama), GPU turns with priority to conversation |
-| 5 Memory | `janice.memoria` | Episodes and testimonies (SQLite + meaning search) |
-| 6 Tools | `janice.strumenti` | Shopping list, reminders (sent to the phone when they're due), notes on what to improve, weather, encyclopedia, Google Calendar |
-| 7 Actions | `janice.azioni` | Levels, confirmations, a log for each person's space |
+| 5 Memory | `janice.memoria` | Episodes and testimonies in PostgreSQL + pgvector (meaning and keyword search); guests in a separate database |
+| 6 Tools | `janice.strumenti` | Shopping list, reminders (sent to the phone when they're due), notes on what to improve, weather, encyclopedia, Google Calendar, Gmail (read-only), Janice's own mailbox (`casella.py`, `quarantena.py`) |
+| 7 Actions | `janice.azioni` | Levels, confirmations, a log for each person's space; the "To approve" list, decided only from the app (`proposte.py`) |
 | 8 Way out | `janice.uscita` | The only road out of the house: allow-list, limits, log; Google OAuth and API calls (`google.py`) |
 | 9 Infrastructure | `janice.infrastruttura` | Janice's VPN for the phones, with WireGuard for Windows (`vpn.py`); the home's name on the internet, with DuckDNS (`ddns.py`) |
 
@@ -99,6 +109,9 @@ It never becomes a separate script with its own logic. In practice:
 - For voice: an NVIDIA graphics card with CUDA (transcription), a microphone, and a local build of the
   **ZONOS3-Mini** text-to-speech server, which is not included. Ginevra is the voice Janice uses with it.
 
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/), for the memory database: Janice runs PostgreSQL
+  with pgvector in her own container, reachable only from the PC.
+
 The terminal and the self-test don't need the voice parts.
 
 ## Getting started
@@ -137,6 +150,9 @@ Optional files: `capacita.json` (which engine serves each capability), `livelli.
 own), `uscita.json` (the addresses she may read from), `dizionario.txt` (pronunciation), `esempi_rivolta.json`
 (example sentences for System One). Janice creates her memory, logs and voice prints inside the home folder herself.
 
+Prepare the memory database once with `python -m janice postgres prepara`: it creates the container, the users and the
+two databases. The passwords are generated and kept in the home folder (`credenziali\postgres.json`).
+
 Then start her with `Janice.bat`, or `python -m janice terminale`.
 
 ### Self-test without a graphics card
@@ -146,7 +162,8 @@ python collaudo/senza_gpu.py
 ```
 
 This runs the whole loop with a fake model and a temporary home folder: messages, confirmations, refusals, logs, the
-way out, memory. The first time it downloads the memory model (multilingual-e5-small) from Hugging Face.
+way out, memory. The first time it downloads the memory model (multilingual-e5-small) from Hugging Face. Memory runs on
+the same PostgreSQL, in throwaway databases of its own (`janice_collaudo*`), so run `postgres prepara` first.
 
 ## Modes
 
@@ -166,9 +183,12 @@ shortcuts to it.
 | `approva`, `esporta` | System 3: approving plans, the nightly export |
 | `memoria`, `strato` | Memory and the model layer as local services |
 | `rileggi` | Rereads the conversations set aside (she does it on her own at night) |
-| `importa-memoria <file>` | Brings memories in from another memory, without duplicates |
+| `importa-memoria <file>` | Brings memories in from an older SQLite memory, without duplicates |
+| `postgres` | The memory database: `prepara` (once), `avvia`, `ferma`, `stato`, `copia` (backup with pg_dump), `migra` (from the SQLite memory used before) |
 | `impronta` | Voice prints: `iscrivi <person> --microfono` or `--file`, `prova`, `cancella <person>` |
 | `collaudo` | The whole loop without a graphics card |
+| `collaudo-quarantena`, `collaudo-difese` | Self-tests of the quarantined mail reader and of the defenses against text written by others |
+| `posta-janice` | Janice's own mailbox: `collega`, `stato`, `sincronizza`, `scollega` |
 
 ## Folders and settings
 
@@ -193,7 +213,7 @@ Other `JANICE_*` variables tune the voice and the services. They're described in
 ## Built on
 
 multilingual-e5-small (MIT), Smart Turn v3.2 by pipecat-ai (BSD-2), ERes2Net from 3D-Speaker in the sherpa-onnx ONNX
-version (Apache-2.0), faster-whisper, sqlite-vec, Ollama. The idea of GPU turns with priority to conversation comes from
+version (Apache-2.0), faster-whisper, PostgreSQL, pgvector, Ollama. The idea of GPU turns with priority to conversation comes from
 GLaDOS (an idea only, no code).
 
 Third-party code: `janice/interfacce/web/pagina/qrcode.js` is QR Code Generator for JavaScript 2.0.4 by Kazuhiko

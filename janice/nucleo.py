@@ -24,9 +24,9 @@ from .messaggi import CanaliEventi, Richiesta, nuovo_id
 from .orchestratore import Conversazione
 
 # Comandi validi per ogni interfaccia: al terminale si scrivono con «/», alla voce si scrivono alla tastiera.
-# Quanti caratteri di ricordi nuovi al massimo in fondo alle istruzioni: oltre circa 600 token Gemma rilegge quasi
-# tutto da capo (misurato il 14/12/2026), e il guadagno dei ricordi fissi in testa si perde.
-CODA_RICORDI = 1200
+# Quanti caratteri di ricordi nuovi al massimo in fondo alle istruzioni (architettura, blocco 3). Costo noto: oltre
+# circa 600 token Gemma rilegge quasi tutto da capo, circa 1 s in più a turno (misurato il 14/12/2026).
+CODA_RICORDI = 2400
 
 COMANDI = [("nuova", "nuova conversazione"), ("spesa", "la lista della spesa"), ("promemoria", "i tuoi promemoria"),
            ("eventi", "cosa è successo"), ("aiuto", "questo elenco"), ("esci", "chiudi")]

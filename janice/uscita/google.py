@@ -142,14 +142,23 @@ def _salva_token(spazio: str, t: dict):
 
 # ---------------------------------------------------------------- la sola connessione verso Google
 
-def _apri(metodo: str, url: str, intestazioni: dict, corpo: bytes | None = None) -> bytes:
+def _apri(metodo: str, url: str, intestazioni: dict, corpo: bytes | None = None, massimo: int = MASSIMO) -> bytes:
     """La sola connessione verso Google. Il collaudo la sostituisce con una finta."""
     r = urllib.request.Request(url, data=corpo, headers=intestazioni, method=metodo)
     with urllib.request.urlopen(r, timeout=TEMPO, context=_contesto()) as h:
-        dati = h.read(MASSIMO + 1)
-    if len(dati) > MASSIMO:
+        dati = h.read(massimo + 1)
+    if len(dati) > massimo:
         raise UscitaRifiutata("risposta troppo grande")
     return dati
+
+
+def _ragione(e) -> str:
+    """Il motivo breve che Google dà a un errore (per esempio rateLimitExceeded), senza contenuti."""
+    try:
+        d = json.loads(e.read() or b"{}").get("error") or {}
+        return str((d.get("errors") or [{}])[0].get("reason") or d.get("status") or "")[:60]
+    except (ValueError, OSError, AttributeError):
+        return ""
 
 
 def _post_token(campi: dict) -> dict:
@@ -193,7 +202,7 @@ def collegati(spazio: str) -> list[str]:
     return [s for s, scope in SERVIZI.items() if scope in concessi]
 
 
-def leggi(url: str, *, spazio: str, strumento: str, cosa: str, causa: str | None = None) -> dict:
+def leggi(url: str, *, spazio: str, strumento: str, cosa: str, causa: str | None = None, massimo: int | None = None) -> dict:
     """Una lettura (GET) da un'API Google, con il token della persona. Restituisce il JSON.
     cosa: che cosa si legge, detto in breve per il registro (mai il contenuto)."""
     u = urllib.parse.urlsplit(url)
@@ -209,15 +218,16 @@ def leggi(url: str, *, spazio: str, strumento: str, cosa: str, causa: str | None
     for tentativo in (0, 1):
         try:
             dati = _apri("GET", url, {"Authorization": f"Bearer {token}", "Accept": "application/json",
-                                      "User-Agent": "Janice/0.1 (assistente di casa)"})
+                                      "User-Agent": "Janice/0.1 (assistente di casa)"}, *([None, massimo] if massimo else []))
             risposta = json.loads(dati)
             break
         except urllib.error.HTTPError as e:
             if e.code == 401 and tentativo == 0:          # token scaduto prima del previsto: se ne chiede un altro
                 token = _token_accesso(spazio, nuovo=True)
                 continue
-            _registra(spazio, esito="errore", motivo=f"HTTP {e.code}", **base)
-            raise UscitaRifiutata(f"Google risponde con un errore ({e.code})") from e
+            perche = _ragione(e)
+            _registra(spazio, esito="errore", motivo=f"HTTP {e.code} {perche}".strip(), **base)
+            raise UscitaRifiutata(f"Google risponde con un errore ({e.code}{', ' + perche if perche else ''})") from e
         except (OSError, ValueError, UscitaRifiutata) as e:
             _registra(spazio, esito="errore", motivo=str(e)[:200], **base)
             raise UscitaRifiutata(f"Google non risponde ({e})") from e
@@ -389,6 +399,9 @@ def main(argv: list[str]):
                 if spazio not in casa.leggi_json("calendari.json", {}):
                     calendario.scegli(spazio)
                 print(calendario.sincronizza(spazio, forza=True))
+            if "posta" in servizi:
+                from ..strumenti import posta
+                print(posta.sincronizza(spazio, forza=True))
         elif comando == "pulisci-passati":
             from ..strumenti import calendario
             esegui, comune = "--esegui" in resto, "--anche-comune" in resto
@@ -405,11 +418,16 @@ def main(argv: list[str]):
         elif comando == "stato":
             s = collegati(spazio)
             print(f"Servizi con permesso: {', '.join(s)}." if s else "L'account Google non è collegato.")
-            from ..strumenti import calendario
+            from ..strumenti import calendario, posta
             print(calendario.stato(spazio))
+            print(posta.stato(spazio))
         elif comando == "sincronizza":
-            from ..strumenti import calendario
-            print(calendario.sincronizza(spazio, forza=True))
+            from ..strumenti import calendario, posta
+            s = collegati(spazio)
+            if "calendario" in s:
+                print(calendario.sincronizza(spazio, forza=True))
+            if "posta" in s:
+                print(posta.sincronizza(spazio, forza=True))
         elif comando == "scollega":
             print("Permesso revocato e token cancellato. Le copie in casa restano." if scollega(spazio)
                   else "Non c'era nulla da scollegare.")

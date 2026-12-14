@@ -8,7 +8,11 @@ Regole (principi e decisione del 10/12/2026; contratto dei messaggi 1.0 del 12/1
   * con identità non certa (incerto, sconosciuto, e per ora non_verificata) niente azioni negli spazi personali;
   * ogni proposta, conferma, rifiuto ed esecuzione va nel registro dello spazio: registri/<spazio>/azioni.jsonl;
   * gli strumenti che toccano dati personali (conferma_identita): se la voce è riconosciuta con certezza si procede;
-    se no si chiede al proprietario dei dati di confermare che è lui, e vale solo il suo «sì» riconosciuto con certezza
+    se no si chiede al proprietario dei dati di confermare che è lui, e vale solo il suo «sì» riconosciuto con certezza;
+  * contenuti esterni (principio 9, chiarimento del 14/12/2026): un'azione con dati presi da un testo
+    scritto da altri non si esegue da sola, si chiede il sì (solo da voce certa o app); se quel testo conteneva
+    istruzioni per l'assistente resta a «propone» e non si esegue. Fanno eccezione le ricerche su fonti pubbliche
+    già ad «agisce da sola» (Wikipedia, meteo) quando il testo non è sospetto: il blocco 8 le filtra comunque.
 """
 from __future__ import annotations
 
@@ -30,9 +34,23 @@ def registra(spazio: str, cosa: str, **dati):
         f.write(json.dumps({"ora": adesso(), "cosa": cosa, **dati}, ensure_ascii=False) + "\n")
 
 
+def _annota_per_app(p: PropostaAzione):
+    """Le azioni che si approvano solo dall'app finiscono in un elenco nella casa (dati/proposte-<spazio>.jsonl)."""
+    with open(casa.dati(f"proposte-{p.spazio}.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps({"ora": adesso(), "proposta": p.id, "azione": p.azione, "parametri": p.parametri,
+                            "motivo": p.motivo}, ensure_ascii=False) + "\n")
+    try:                     # l'elenco delle proposte nell'app non c'è ancora: almeno una notifica
+        from ..interfacce import notifiche
+        notifiche.avvisa(p.spazio, f"Proposta in attesa ({p.azione}): l'app non ha ancora il pulsante per approvarla. "
+                                   f"Dettagli: {json.dumps(p.parametri, ensure_ascii=False)[:200]}", tipo="proposta")
+    except Exception:        # noqa: BLE001 — la notifica è un di più
+        pass
+
+
 class Azioni:
     def __init__(self, canali: CanaliEventi):
         self.canali = canali
+        self._esterne: set[str] = set()      # proposte con dati da testi esterni: il sì vale solo da identità certa
 
     def ammessa(self, p: PropostaAzione, certezza: str) -> str | None:
         """None se si può proporre; altrimenti il motivo per cui no."""
@@ -50,15 +68,36 @@ class Azioni:
             return "identità non certa: niente azioni negli spazi personali"
         return None
 
-    def ricevi(self, p: PropostaAzione, certezza: str) -> str:
-        """Una proposta arriva dall'orchestratore. Restituisce «rifiutata», «da_confermare» o l'esito dell'esecuzione."""
+    def ricevi(self, p: PropostaAzione, certezza: str, esterna: dict | None = None) -> str:
+        """Una proposta arriva dall'orchestratore. Restituisce «rifiutata», «da_confermare», «propone_esterna» o l'esito
+        dell'esecuzione. esterna: da quali testi di altri vengono i parametri (esterno.nata_da_esterno), o None."""
         motivo = self.ammessa(p, certezza)
         if motivo:
             registra(p.spazio, "rifiutata", proposta=p.id, azione=p.azione, motivo=motivo)
             return "rifiutata: " + motivo
         deciso = livello_deciso(p.azione)
+        s = S.STRUMENTI[p.azione]
+        if s.livello_per:                 # il livello dipende dai parametri (per esempio da chi riceve una mail)
+            massimo = s.livello_per(p.parametri)
+            if massimo == "solo_app":
+                registra(p.spazio, "solo_app", proposta=p.id, azione=p.azione, parametri=p.parametri)
+                _annota_per_app(p)
+                return "rifiutata: si approva solo dall'app; l'ho annotata"
+            if ORDINE.index(massimo) < ORDINE.index(deciso):
+                deciso = massimo
         if ORDINE.index(p.livello_richiesto) > ORDINE.index(deciso):
             registra(p.spazio, "livello_abbassato", proposta=p.id, chiesto=p.livello_richiesto, deciso=deciso)
+        if esterna:
+            registra(p.spazio, "nata_da_esterno", proposta=p.id, azione=p.azione, **esterna)
+            if esterna.get("sospetto"):
+                registra(p.spazio, "proposta", proposta=p.id, azione=p.azione, parametri=p.parametri,
+                         livello="propone", provenienza=p.provenienza, motivo=p.motivo + "; testo esterno con istruzioni")
+                return "propone_esterna"
+            if not (deciso == "agisce_da_sola" and S.STRUMENTI[p.azione].spazio == "fuori"):
+                registra(p.spazio, "proposta", proposta=p.id, azione=p.azione, parametri=p.parametri,
+                         livello=deciso, provenienza=p.provenienza, motivo=p.motivo)
+                self._esterne.add(p.id)
+                return "da_confermare"
         registra(p.spazio, "proposta", proposta=p.id, azione=p.azione, parametri=p.parametri,
                  livello=deciso, provenienza=p.provenienza, motivo=p.motivo)
         if S.STRUMENTI[p.azione].conferma_identita:      # dati personali
@@ -70,7 +109,11 @@ class Azioni:
         return "da_confermare"      # «propone» e «agisce_con_conferma»: per ora si chiede sempre il sì
 
     def conferma(self, p: PropostaAzione, chi: str, certezza: str = "certo") -> str:
-        if S.STRUMENTI[p.azione].conferma_identita and certezza != "certo":
+        s = S.STRUMENTI[p.azione]
+        if s.livello_per and s.livello_per(p.parametri) == "solo_app":
+            registra(p.spazio, "rifiutata", proposta=p.id, azione=p.azione, motivo="si approva solo dall'app")
+            return "rifiutata: si approva solo dall'app"
+        if (S.STRUMENTI[p.azione].conferma_identita or p.id in self._esterne) and certezza != "certo":
             registra(p.spazio, "rifiutata", proposta=p.id, azione=p.azione, motivo="conferma da identità non certa")
             return "rifiutata: identità non certa"
         return self.esegui(p, f"confermata da {chi}")
