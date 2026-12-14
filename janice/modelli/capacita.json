@@ -1,0 +1,64 @@
+{
+  "_nota": "Una scelta per le prove; il modello della Janice vera non è scelto. Chi chiede dice di quale capacità ha bisogno, non quale modello vuole (02-architettura.md, blocco 4). Qui si decide quale motore la serve. Per cambiare modello si cambia solo questo file.",
+  "motori": {
+    "gemma-locale": {
+      "tipo": "ollama",
+      "modello": "gemma4-prova",
+      "dispositivo": "gpu",
+      "contesto": 4096,
+      "tieni_caricato": "30m",
+      "_nota": "num_ctx sempre uguale: se cambia, Ollama ricarica il modello e perde la memoria di lavoro."
+    },
+    "esterno": {
+      "tipo": "esterno",
+      "_nota": "Motore esterno: esce solo dal blocco 8, che non esiste ancora. Ogni richiesta viene rifiutata."
+    },
+    "sistema-uno": {
+      "tipo": "rivolta",
+      "_nota": "System One non LLM su processore (sistema_uno.py, multilingual-e5-small + regressione logistica)."
+    }
+  },
+  "capacita": {
+    "giudica_rapido": {
+      "motore": "sistema-uno",
+      "priorita": "conversazione",
+      "_nota": "System One: si, no o incerto. Se incerto, chi chiede usa «giudica»."
+    },
+    "giudica": {
+      "motore": "gemma-locale",
+      "priorita": "conversazione",
+      "_nota": "rivolta a Janice? Una lettera."
+    },
+    "conversa": {
+      "motore": "gemma-locale",
+      "priorita": "conversazione"
+    },
+    "conversa_con_strumenti": {
+      "motore": "gemma-locale",
+      "priorita": "conversazione",
+      "_nota": "una sola richiesta: chiama strumenti oppure risponde in streaming."
+    },
+    "scegli_strumenti": {
+      "motore": "gemma-locale",
+      "priorita": "conversazione"
+    },
+    "estrai_ricordi": {
+      "motore": "gemma-locale",
+      "priorita": "ordinaria"
+    },
+    "rileggi_ricordi": {
+      "motore": "gemma-locale",
+      "priorita": "sfondo",
+      "_nota": "Rilettura notturna delle conversazioni messe da parte: cede il passo appena qualcuno parla con Janice (13/12/2026)."
+    },
+    "rifletti": {
+      "motore": "gemma-locale",
+      "priorita": "sfondo"
+    },
+    "migliora_janice": {
+      "motore": "esterno",
+      "priorita": "sfondo",
+      "_nota": "principio 1 rev. 8: solo dati pseudonimizzati, codice al livello «propone»."
+    }
+  }
+}

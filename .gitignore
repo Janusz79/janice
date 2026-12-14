@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+ambiente/
+# i dati di casa non stanno mai qui: sono in JANICE_CASA
+dati/
+*.db
+anteprima-terminale.png
