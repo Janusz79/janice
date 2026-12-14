@@ -36,6 +36,11 @@ identification and memory search run on the same machine. The design rests on th
   logged in the data space of the person it belongs to.
 - **Controlled web access.** Read-only HTTPS requests, currently to Wikipedia and Open-Meteo, limited to an allow-list.
   A request that contains a household member's name is never sent.
+  - *Weather:* hour-by-hour forecasts from ICON-2I (Italy, 2 km) and ECMWF IFS (worldwide). Ensemble runs give the
+    chance of rain and how confident the forecast is, and for today there's rain in 15-minute steps for the next hours.
+  - *Wikipedia:* whole articles are saved at home, split into chunks, and Janice picks the passage that answers the
+    question by keywords and by meaning, not just the opening of the article.
+  - *Waiting:* when a tool is slow, Janice says what she's doing.
 - **Phone app and web interface.** A browser page on the PC, and a thin Android app that shows the same page from
   anywhere, always inside Janice's own WireGuard VPN. The phone pairs once with a QR code, signs every login with a key
   in the Android Keystore, and only records audio: transcription, speaker identification and speech stay at home.
@@ -108,7 +113,6 @@ It never becomes a separate script with its own logic. In practice:
   a model you have in Ollama, in your own `capacita.json` in the home folder.
 - For voice: an NVIDIA graphics card with CUDA (transcription), a microphone, and a local build of the
   **ZONOS3-Mini** text-to-speech server, which is not included. Ginevra is the voice Janice uses with it.
-
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/), for the memory database: Janice runs PostgreSQL
   with pgvector in her own container, reachable only from the PC.
 
@@ -176,6 +180,7 @@ shortcuts to it.
 | `voce` | Talk to Janice by voice |
 | `web` | Talk to Janice from the browser at `http://127.0.0.1:8765`; also serves the phone app inside the VPN. Phones are paired and revoked from here |
 | `google` | Google account: `collega`, `calendari`, `sincronizza`, `stato`, `scollega` (first-time steps at the top of `janice/uscita/google.py`) |
+| `posta-janice` | Janice's own mailbox: `collega`, `stato`, `sincronizza`, `scollega` |
 | `vpn` | The phones' VPN: `prepara --casa <PC address>`, `installa` (once, as administrator), `stato` |
 | `ddns` | The home's name on the internet: `configura <name>`, `aggiorna`, `stato` |
 | `avvisa` | Sends a test notification: `avvisa <person> "text"` |
@@ -188,7 +193,6 @@ shortcuts to it.
 | `impronta` | Voice prints: `iscrivi <person> --microfono` or `--file`, `prova`, `cancella <person>` |
 | `collaudo` | The whole loop without a graphics card |
 | `collaudo-quarantena`, `collaudo-difese` | Self-tests of the quarantined mail reader and of the defenses against text written by others |
-| `posta-janice` | Janice's own mailbox: `collega`, `stato`, `sincronizza`, `scollega` |
 
 ## Folders and settings
 

@@ -38,6 +38,12 @@ chi parla e ricerca nella memoria girano sulla stessa macchina. Il progetto si r
   ed esecuzione si registra nello spazio di dati della persona a cui appartiene.
 - **Accesso al web controllato.** Solo lettura in https, per ora verso Wikipedia e Open-Meteo, limitata a un elenco di
   indirizzi ammessi. Una richiesta che contiene il nome di una persona di casa non parte mai.
+  - *Meteo:* previsioni ora per ora da ICON-2I (Italia, 2 km) ed ECMWF IFS (tutto il mondo). Gli ensemble danno la
+    probabilità di pioggia e quanto è sicura la previsione, e per oggi c'è la pioggia a passi di 15 minuti delle
+    prossime ore.
+  - *Wikipedia:* le voci si salvano intere in casa, divise in pezzi, e Janice sceglie il passaggio che risponde alla
+    domanda per parole e per significato, non solo l'inizio della voce.
+  - *Attese:* quando uno strumento tarda, Janice dice cosa sta facendo.
 - **App per il telefono e interfaccia web.** Una pagina nel browser del PC, e un'app Android sottile che mostra la
   stessa pagina da ovunque, sempre dentro la VPN WireGuard di Janice. Il telefono si abbina una volta con un QR, firma
   ogni accesso con una chiave nel Keystore di Android e registra soltanto l'audio: trascrizione, riconoscimento di chi
@@ -114,7 +120,6 @@ Non diventa mai uno script a parte con una logica sua. In pratica:
   sostituito con un modello che hai in Ollama, nel tuo `capacita.json` dentro la cartella di casa.
 - Per la voce: una scheda video NVIDIA con CUDA (per la trascrizione), un microfono, e una versione locale del server di
   sintesi vocale **ZONOS3-Mini**, che qui non c'è. Ginevra è la voce che Janice usa con quel server.
-
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/), per il database della memoria: Janice tiene
   PostgreSQL con pgvector in un contenitore suo, raggiungibile solo dal PC.
 
@@ -183,6 +188,7 @@ memoria usa lo stesso PostgreSQL, con basi sue che rifà a ogni giro (`janice_co
 | `voce` | Parli con Janice a voce |
 | `web` | Parli con Janice dal browser, su `http://127.0.0.1:8765`; serve anche l'app del telefono dentro la VPN. Da qui si abbinano e si revocano i telefoni |
 | `google` | L'account Google: `collega`, `calendari`, `sincronizza`, `stato`, `scollega` (la prima volta: passi in cima a `janice/uscita/google.py`) |
+| `posta-janice` | La casella email di Janice: `collega`, `stato`, `sincronizza`, `scollega` |
 | `vpn` | La VPN dei telefoni: `prepara --casa <indirizzo del PC>`, `installa` (una volta, da amministratore), `stato` |
 | `ddns` | Il nome di casa su internet: `configura <nome>`, `aggiorna`, `stato` |
 | `avvisa` | Manda una notifica di prova: `avvisa <persona> "testo"` |
@@ -195,7 +201,6 @@ memoria usa lo stesso PostgreSQL, con basi sue che rifà a ogni giro (`janice_co
 | `impronta` | Le impronte della voce: `iscrivi <persona> --microfono` o `--file`, `prova`, `cancella <persona>` |
 | `collaudo` | Il giro intero senza scheda video |
 | `collaudo-quarantena`, `collaudo-difese` | I collaudi del lettore in quarantena delle mail e delle difese contro il testo scritto da altri |
-| `posta-janice` | La casella email di Janice: `collega`, `stato`, `sincronizza`, `scollega` |
 
 ## Cartelle e impostazioni
 
