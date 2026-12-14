@@ -16,15 +16,18 @@ from __future__ import annotations
 
 import os
 import time
-import time
 
-from . import casa, identita, modelli
+from . import casa, cronometro, identita, modelli
 from . import strumenti as S
-from .memoria.ricordi import Ricordi
+from .memoria.ricordi import RISERVA_RISPOSTA, Ricordi, _token
 from .messaggi import CanaliEventi, Richiesta, nuovo_id
 from .orchestratore import Conversazione
 
 # Comandi validi per ogni interfaccia: al terminale si scrivono con «/», alla voce si scrivono alla tastiera.
+# Quanti caratteri di ricordi nuovi al massimo in fondo alle istruzioni: oltre circa 600 token Gemma rilegge quasi
+# tutto da capo (misurato il 14/12/2026), e il guadagno dei ricordi fissi in testa si perde.
+CODA_RICORDI = 1200
+
 COMANDI = [("nuova", "nuova conversazione"), ("spesa", "la lista della spesa"), ("promemoria", "i tuoi promemoria"),
            ("eventi", "cosa è successo"), ("aiuto", "questo elenco"), ("esci", "chiudi")]
 
@@ -105,7 +108,28 @@ class Sessione:
         if self.ricordi is not None:
             # quanti ricordi: secondo lo spazio che resta nel modello dopo personalità, istruzioni e conversazione
             occupato = len(casa.personalita()) + 1800 + sum(len(str(m.get("content") or "")) for m in self.conv.storia)
-            self.conv.ricordi = self.ricordi.contesto(r.testo, r.spazio, occupato=occupato)
+            trovati = self.ricordi.contesto(r.testo, r.spazio, occupato=occupato)
+            # Ricordi fissi per conversazione : quelli cercati alla
+            # prima frase restano in testa alle istruzioni, così Gemma non li rilegge a ogni turno; a ogni frase dopo si
+            # cerca di nuovo e i ricordi nuovi che c'entrano vanno in fondo, solo per quel turno, fino a CODA_RICORDI.
+            fissi = self.conv.ricordi_fissi.get(r.spazio)
+            if fissi is not None and _token(occupato + sum(map(len, fissi)) + CODA_RICORDI) + RISERVA_RISPOSTA \
+                    > modelli.contesto("conversa"):
+                fissi = None        # la conversazione è cresciuta: i fissi si ricalcolano sullo spazio che resta (una rilettura)
+            self.conv.ricordi_cercati = fissi is None     # per le righe [misura]: i fissi sono appena stati cercati
+            if fissi is None:
+                self.conv.ricordi_fissi[r.spazio] = trovati
+                self.conv.ricordi = []
+            else:
+                visti, coda, n = set(fissi), [], 0
+                for t in trovati:
+                    if t not in visti and n + len(t) <= CODA_RICORDI:
+                        coda.append(t)
+                        n += len(t)
+                self.conv.ricordi = coda
+            cronometro.attuale().nota(ricordi_fissi=len(self.conv.ricordi_fissi.get(r.spazio) or []),
+                                      ricordi_nuovi=len(self.conv.ricordi))
+        cronometro.attuale().segna("ricordi")
         yield from self.conv.rispondi(r, annullata=annullata)
 
     def ricorda(self, r: Richiesta, dette: list[str], interrotta: bool = False):
@@ -125,6 +149,7 @@ class Sessione:
         i fatti si estraggono a parte, e la prossima frase apre un episodio nuovo. Il filo del discorso resta."""
         if self.ricordi is not None:
             self.ricordi.chiudi()
+        self.conv.ricordi_fissi.clear()          # la prossima conversazione cerca di nuovo i suoi ricordi
         self.conversazione = nuovo_id()
         self.finita = True
 

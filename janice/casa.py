@@ -31,19 +31,21 @@ MODELLI_SIGNIFICATI = os.path.join(CASA, "modelli", "hub")
 def _leggi_persone() -> dict[str, dict]:
     """Le persone di casa, da persone.json:
 
-      {"persone": {"anna": {"nome": "Anna", "spazio_attivo": true},
+      {"persone": {"anna": {"nome": "Anna", "spazio_attivo": true, "google": true},
                    "bruno": {"nome": "Bruno", "spazio_attivo": false}}}
 
     La chiave (minuscola, senza spazi) è anche il nome dello spazio personale. spazio_attivo dice se quella persona
     ha già deciso le regole dei suoi dati: finché è false entra come ospite, il suo spazio non si rilegge di notte, non
     esce verso internet né nell'esportazione del System 3, e la sua voce si iscrive solo con lei presente e d'accordo.
+    google dice chi può collegare il suo account Google (blocco 8, uscita/google.py); vale solo se lo spazio è attivo.
     Senza il file non c'è nessuna persona: tutti sono ospiti."""
     p = os.path.join(CASA, "persone.json")
     if not os.path.exists(p):
         return {}
     with open(p, encoding="utf-8") as f:
         dati = json.load(f).get("persone", {})
-    return {k.strip().lower(): {"nome": v.get("nome", k), "spazio_attivo": bool(v.get("spazio_attivo", False))}
+    return {k.strip().lower(): {"nome": v.get("nome", k), "spazio_attivo": bool(v.get("spazio_attivo", False)),
+                                "google": bool(v.get("google", False))}
             for k, v in dati.items() if k.strip().lower() not in ("comune", "ospiti", "ospite")}
 
 
@@ -51,6 +53,7 @@ PERSONE_DI_CASA = _leggi_persone()
 PERSONE = tuple(PERSONE_DI_CASA)                                         # gli spazi personali
 ATTIVE = tuple(k for k, v in PERSONE_DI_CASA.items() if v["spazio_attivo"])
 SPAZI = (*PERSONE, "comune", "ospiti")
+GOOGLE = tuple(k for k in ATTIVE if PERSONE_DI_CASA[k]["google"])        # chi ha Google collegabile
 
 
 def nome(persona: str) -> str:

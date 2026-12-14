@@ -6,3 +6,8 @@ ambiente/
 dati/
 *.db
 anteprima-terminale.png
+# credenziali: stanno solo in JANICE_CASA\credenziali, mai nel codice
+credenziali/
+client_secret*.json
+google-client.json
+*.dpapi

@@ -37,25 +37,34 @@ chi parla e ricerca nella memoria girano sulla stessa macchina. Il progetto si r
   ed esecuzione si registra nello spazio di dati della persona a cui appartiene.
 - **Accesso al web controllato.** Solo lettura in https, per ora verso Wikipedia e Open-Meteo, limitata a un elenco di
   indirizzi ammessi. Una richiesta che contiene il nome di una persona di casa non parte mai.
+- **App per il telefono e interfaccia web.** Una pagina nel browser del PC, e un'app Android sottile che mostra la
+  stessa pagina da ovunque, sempre dentro la VPN WireGuard di Janice. Il telefono si abbina una volta con un QR, firma
+  ogni accesso con una chiave nel Keystore di Android e registra soltanto l'audio: trascrizione, riconoscimento di chi
+  parla e voce restano in casa. Le notifiche arrivano dentro la VPN, senza Google né altri servizi push. Vedi
+  [`app-android/README.md`](app-android/README.md).
+- **Calendario Google, tenuto in casa.** Lettura e scrittura con OAuth sul PC, e il token cifrato da Windows. I
+  calendari si copiano nella cartella di casa, ognuno nello spazio a cui appartiene; gli appuntamenti nuovi chiedono
+  conferma. Possono collegare un account solo le persone abilitate in `persone.json`.
 - **Miglioramento sotto supervisione.** Di notte si esportano gli appunti su cosa migliorare, con i nomi resi anonimi.
   Un modello esterno prepara un piano, e non parte niente finché una persona non lo approva.
 
 ## Com'è fatta
 
-Otto blocchi, un pacchetto per blocco. Si parlano con tre messaggi (richiesta, evento, proposta d'azione), definiti in
+Nove blocchi, un pacchetto per blocco. Si parlano con tre messaggi (richiesta, evento, proposta d'azione), definiti in
 [`janice/messaggi.py`](janice/messaggi.py). Sopra i blocchi c'è il nucleo ([`janice/nucleo.py`](janice/nucleo.py)): la
 sessione che ogni interfaccia usa.
 
 | Blocco | Pacchetto | Oggi |
 |---|---|---|
-| 1 Interfacce | `janice.interfacce` | Terminale; voce (`janice.interfacce.voce`) |
-| 2 Identità | `janice.identita` | Utente Windows → persona (certo); voce → persona (`voce.py`, sul processore) |
+| 1 Interfacce | `janice.interfacce` | Terminale; voce (`janice.interfacce.voce`); pagina web sul PC e nell'app del telefono (`janice.interfacce.web`), con la voce dal telefono; notifiche per persona |
+| 2 Identità | `janice.identita` | Utente Windows → persona (certo); voce → persona (`voce.py`, sul processore); telefoni abbinati, con firme verificate solo su chiavi pubbliche (`telefoni.py`, `firma.py`) |
 | 3 Orchestratore | `janice.orchestratore` | Una sola richiesta al modello; le frasi sulle azioni le scrive il programma |
 | 4 Strato dei modelli | `janice.modelli` | Capacità → motori (Ollama), turni della scheda video con precedenza alla conversazione |
 | 5 Memoria | `janice.memoria` | Episodi e testimonianze (SQLite + ricerca per significato) |
-| 6 Strumenti | `janice.strumenti` | Spesa, promemoria, cose da migliorare, meteo, enciclopedia |
+| 6 Strumenti | `janice.strumenti` | Spesa, promemoria (arrivano sul telefono all'ora giusta), cose da migliorare, meteo, enciclopedia, calendario Google |
 | 7 Azioni | `janice.azioni` | Livelli, conferme, un registro per lo spazio di ogni persona |
-| 8 Punto d'uscita | `janice.uscita` | L'unica strada per uscire di casa: elenco degli indirizzi ammessi, limiti, registro |
+| 8 Punto d'uscita | `janice.uscita` | L'unica strada per uscire di casa: elenco degli indirizzi ammessi, limiti, registro; OAuth e chiamate a Google (`google.py`) |
+| 9 Infrastruttura | `janice.infrastruttura` | La VPN di Janice per i telefoni, con WireGuard per Windows (`vpn.py`); il nome di casa su internet, con DuckDNS (`ddns.py`) |
 
 ### Tre sistemi per giudicare
 
@@ -154,6 +163,11 @@ punto d'uscita, memoria. La prima volta scarica da Hugging Face il modello della
 |---|---|
 | `terminale` (predefinito) | Parli con Janice scrivendo. Comandi: `/nuova`, `/spesa`, `/promemoria`, `/eventi`, `/aiuto`, `/esci` |
 | `voce` | Parli con Janice a voce |
+| `web` | Parli con Janice dal browser, su `http://127.0.0.1:8765`; serve anche l'app del telefono dentro la VPN. Da qui si abbinano e si revocano i telefoni |
+| `google` | L'account Google: `collega`, `calendari`, `sincronizza`, `stato`, `scollega` (la prima volta: passi in cima a `janice/uscita/google.py`) |
+| `vpn` | La VPN dei telefoni: `prepara --casa <indirizzo del PC>`, `installa` (una volta, da amministratore), `stato` |
+| `ddns` | Il nome di casa su internet: `configura <nome>`, `aggiorna`, `stato` |
+| `avvisa` | Manda una notifica di prova: `avvisa <persona> "testo"` |
 | `piano` | Janice presenta a voce l'ultimo piano del System 3 |
 | `approva`, `esporta` | Il System 3: approvazione dei piani, esportazione notturna |
 | `memoria`, `strato` | La memoria e lo strato dei modelli come servizi locali |
@@ -187,6 +201,9 @@ Le altre variabili `JANICE_*` regolano la voce e i servizi, e sono descritte nei
 multilingual-e5-small (MIT), Smart Turn v3.2 di pipecat-ai (BSD-2), ERes2Net di 3D-Speaker nella versione ONNX di
 sherpa-onnx (Apache-2.0), faster-whisper, sqlite-vec, Ollama. L'idea dei turni alla scheda video con precedenza alla
 conversazione viene da GLaDOS (solo l'idea, nessun codice).
+
+Codice di terzi: `janice/interfacce/web/pagina/qrcode.js` è QR Code Generator for JavaScript 2.0.4 di Kazuhiko
+Arase, licenza MIT (intestazione nel file). L'app Android usa la libreria ufficiale di WireGuard per il tunnel.
 
 ## Licenza
 

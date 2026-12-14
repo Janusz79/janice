@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- L'app parla solo con Janice: dentro la VPN (10.99.0.1), cifrata da WireGuard, e durante l'abbinamento col PC
+     nella rete di casa, dove passano solo chiavi pubbliche. Per questo HTTP semplice è ammesso. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

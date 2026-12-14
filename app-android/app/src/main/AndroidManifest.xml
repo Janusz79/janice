@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- passo 4: la voce, solo mentre si tiene premuto il pulsante nella pagina -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- passo 5: le notifiche su una connessione propria dentro la VPN (servizio in primo piano), niente Google -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:label="Janice"
+        android:icon="@drawable/icona"
+        android:roundIcon="@drawable/icona"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/niente_backup"
+        android:networkSecurityConfig="@xml/rete"
+        android:theme="@style/Tema.Janice"
+        android:supportsRtl="false">
+
+        <activity
+            android:name=".Principale"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".Campanello"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Notifiche dall'assistente di casa su una connessione VPN propria, senza servizi push di terzi" />
+        </service>
+
+        <!-- Il lettore di QR in verticale (zxing-android-embedded) -->
+        <activity
+            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:screenOrientation="fullSensor"
+            tools:replace="screenOrientation" />
+    </application>
+</manifest>

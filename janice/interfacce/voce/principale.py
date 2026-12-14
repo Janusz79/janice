@@ -26,7 +26,7 @@ import time
 sys.stdout.reconfigure(encoding="utf-8")
 import numpy as np  # noqa: E402
 
-from ... import casa  # noqa: E402
+from ... import casa, cronometro, modelli  # noqa: E402
 from ...messaggi import Richiesta  # noqa: E402
 from ...nucleo import COMANDI, Sessione  # noqa: E402
 from ...orchestratore.giudizio import rivolta_a_janice as _rivolta  # noqa: E402
@@ -140,6 +140,8 @@ class Voce:
         return self.audio.parla()
 
     def frase(self, t, lingua, turno):
+        if turno not in self.suonati:
+            self.audio.aspetta_suono = True      # cronometro: segna il primo suono vero di questo turno
         self.turno_attivo = turno
         self.manda(frase=t, lingua=lingua, turno=turno)
 
@@ -216,7 +218,8 @@ class Janice:
         self.orecchio = Trascrittore()
         self.ricordi = self.s.apri_ricordi(notte=True)
         try:
-            cervello.rivolta_a_janice("ciao Janice", "Ciao")   # carica il modello nella GPU
+            cervello.rivolta_a_janice("ciao Janice")           # carica il System 1 (processore)
+            modelli.testo("giudica", [{"role": "user", "content": "Rispondi S."}], temperatura=0, massimo=10)   # e il modello nella GPU
         except OSError as e:
             scrivi("   (il modello non risponde: Ollama è acceso?", e, ")")
         self.turno = 0
@@ -226,6 +229,7 @@ class Janice:
         self.ultimo_turno = None      # per riprendere una frase interrotta da una pausa
         self.ultima_di_janice = None
         self.t_fine_utente = {}       # turno -> quando l'utente ha smesso di parlare
+        self.cron = {}                # turno -> cronometro (dove va il tempo prima del primo suono)
         self.frasi_mandate = {}       # turno -> quante frasi
         self.lock = threading.Lock()
         if not self.voce.pronta.wait(180):
@@ -234,9 +238,17 @@ class Janice:
     # ------------------------------------------------------------ eventi della voce
 
     def _primo_suono(self, turno):
-        t0 = self.t_fine_utente.get(turno)
-        if t0:
-            scrivi(f"   (primo suono {time.time() - t0:.2f} s dopo la fine della tua frase)")
+        """Il primo audio di Ginevra per questo turno è pronto (suonerà dopo la scorta)."""
+        c = self.cron.get(turno)
+        if c:
+            c.segna("voce_pronta")
+
+    def _suono_partito(self):
+        """La voce è uscita davvero dalle casse: chiude il cronometro del turno."""
+        t, self.mic.t_suono = self.mic.t_suono, None
+        c = self.cron.get(self.turno)
+        if c and t:
+            c.suono(t)
 
     def _voce_finita(self, turno, interrotta):
         with self.lock:
@@ -268,11 +280,12 @@ class Janice:
         if avvisa and c_era:
             scrivi(f"{ora()} · (interrotta)")
 
-    def rispondi(self, r: Richiesta, t_fine: float):
+    def rispondi(self, r: Richiesta, t_fine: float, cron: cronometro.Cronometro | None = None):
         self.interrompi(avvisa=self.risposta is not None)
         self.turno += 1
         turno, annulla = self.turno, threading.Event()
         self.t_fine_utente[turno] = t_fine
+        self.cron = {turno: cron or cronometro.Cronometro(t_fine, stampa=scrivi, canale=r.canale)}
         th = threading.Thread(target=self._rispondi, args=(r, turno, annulla), daemon=True)
         with self.lock:
             self.risposta = (turno, annulla, th)
@@ -282,12 +295,20 @@ class Janice:
         n = 0
         gen = self.conv.generazione
         dette = []
+        cron = self.cron.get(turno)
+        cronometro.usa(cron)              # nucleo, orchestratore e motori lavorano in questo filo
         try:
             for f in self.s.rispondi(r, annullata=annulla.is_set):
                 if annulla.is_set():
                     break
-                if n == 0 and cervello.MISURE and self.conv.ricordi:
-                    scrivi("      [misura] dalla memoria: " + " · ".join(self.conv.ricordi))
+                if n == 0 and cron:
+                    cron.segna("prima_frase")
+                if n == 0 and cervello.MISURE:
+                    fissi = self.conv.ricordi_fissi.get(r.spazio) or []
+                    if fissi and getattr(self.conv, "ricordi_cercati", False):
+                        scrivi("      [misura] dalla memoria, per tutta la conversazione: " + " · ".join(fissi))
+                    if self.conv.ricordi:
+                        scrivi("      [misura] dalla memoria, nuovi per questa frase: " + " · ".join(self.conv.ricordi))
                 lingua = lingua_di(f)       # la voce sceglie italiano o inglese frase per frase
                 if cervello.MISURE:
                     scrivi(f"      [misura] frase pronta {time.time() - self.t_fine_utente[turno]:.2f} s dopo la fine della tua frase")
@@ -298,6 +319,10 @@ class Janice:
                 n += 1
         except OSError as e:
             scrivi("   Ollama non risponde:", e)
+        finally:
+            cronometro.usa(None)
+            if cron:
+                cron.risposta_finita(n, interrotta=annulla.is_set())
         # Nell'episodio va solo ciò che è valso: se era una pausa a metà frase, la frase intera arriva dopo.
         if gen == self.conv.generazione:
             self.s.ricorda(r, dette, interrotta=annulla.is_set())
@@ -323,10 +348,15 @@ class Janice:
         g["filo"].start()
         return g
 
-    def chiudi_turno(self, audio, nome_trovato, in_finestra, t_fine, interruzione=False, canale="voce", giudizio=None):
+    def chiudi_turno(self, audio, nome_trovato, in_finestra, t_fine, interruzione=False, canale="voce", giudizio=None,
+                     info=None):
         i = time.time()
+        cron = cronometro.Cronometro(t_fine, stampa=scrivi, canale=canale, finestra=in_finestra, nome=nome_trovato,
+                                     audio_s=round(len(audio) / FREQ, 2), **(info or {}))
+        cron.segna("chiuso", i)
         testo, lingua = self.orecchio(audio)
         a = time.time() - i
+        cron.segna("trascritto")
         if not testo:
             return
         if INVENTATE.search(testo):
@@ -363,6 +393,8 @@ class Janice:
         if si is None:
             si = cervello.rivolta_a_janice(testo, self.ultima_di_janice if in_finestra else None)
         g = time.time() - i
+        cron.segna("giudicato")
+        cron.nota(giudizio_presto=bool(giudizio and not in_finestra and si and giudizio.get("si")), lingua=lingua)
         if not si:
             scrivi(f"{ora()} · (sentito qualcosa non rivolto a me: ignorato e non conservato)  [giudizio {g:.2f} s]")
             if cervello.MISURE:
@@ -371,6 +403,7 @@ class Janice:
         global PERSONA
         voce, parlato = self.solo_parlato(audio)
         r = self.s.richiesta(testo, lingua=lingua, canale=canale, audio=voce, parlato=parlato)
+        cron.segna("riconosciuto")
         PERSONA = self.s.persona
         scrivi(f"Tu: {testo}   [trascrizione {a:.2f} s, giudizio {g:.2f} s]")
         if self.s.punteggi:
@@ -378,7 +411,7 @@ class Janice:
                    " · ".join(f"{p} {v:.2f}" for p, v in self.s.punteggi.items()) + f" · {parlato:.1f} s di parlato")
         self.ultimo_turno = dict(audio=audio, nome=nome_trovato, finestra=in_finestra, t_fine=t_fine,
                                  copia=self.conv.copia())
-        self.rispondi(r, t_fine)
+        self.rispondi(r, t_fine, cron)
 
     def solo_parlato(self, audio):
         """Il turno senza i silenzi, per il riconoscimento della voce: (audio, secondi di parlato).
@@ -423,6 +456,8 @@ class Janice:
                 t, a = self.mic.blocco()
             except queue.Empty:
                 continue
+            if self.mic.t_suono:
+                self._suono_partito()
             with self.lock:
                 if self.risposta and self.voce.finito(self.risposta[0]):
                     self.risposta = None
@@ -537,7 +572,8 @@ class Janice:
                 self.vad.azzera()
                 try:
                     self.chiudi_turno(audio, s["nome"], s["finestra"], s["t_silenzio"] or time.time(), s["interrotta"],
-                                      giudizio=s["giudizio"])
+                                      giudizio=s["giudizio"], info=dict(smart_turn=round(s["prob_fine"] or 0, 2),
+                                                                         silenzio_s=round(s["silenzio"], 2)))
                 except OSError as e:
                     scrivi("   Ollama non risponde:", e)
                 del audio

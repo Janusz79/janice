@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- La tavolozza del terminale e dell'interfaccia web (janice/interfacce/web/pagina/janice.css). -->
+<resources>
+    <color name="sfondo">#16151C</color>
+    <color name="superficie">#1E1D26</color>
+    <color name="bordo">#33313F</color>
+    <color name="testo">#E9E6EF</color>
+    <color name="tenue">#8A8796</color>
+    <color name="lavanda">#AFAFFF</color>
+    <color name="sabbia">#FFD7AF</color>
+    <color name="corallo">#FF8787</color>
+    <color name="salvia">#87AF87</color>
+</resources>

@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#16151c">
+<title>Janice</title>
+<link rel="icon" href="janice.svg" type="image/svg+xml">
+<link rel="stylesheet" href="janice.css">
+<script src="qrcode.js" defer></script>
+<script src="janice.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="testata">
+    <div class="marchio">
+      <span class="rombo" aria-hidden="true">◆</span>
+      <div>
+        <h1>Janice</h1>
+        <p class="sottotitolo">assistente di casa</p>
+      </div>
+    </div>
+    <div class="destra">
+      <button type="button" class="tasto-telefoni" id="apri-telefoni" hidden title="Telefoni abbinati">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="12" cy="18" r="1" fill="currentColor"/></svg>
+        <span>Telefoni</span>
+      </button>
+      <div class="chi" id="chi" aria-live="polite">
+        <span class="punto" id="chi-punto"></span>
+        <span id="chi-testo">…</span>
+      </div>
+    </div>
+  </header>
+
+  <aside class="avvisi" id="avvisi" hidden></aside>
+
+  <main class="conversazione" id="conversazione" aria-live="polite">
+    <div class="vuota" id="vuota">
+      <span class="rombo grande" aria-hidden="true">◆</span>
+      <p>Scrivi a Janice qui sotto.</p>
+      <p class="tenue">Invio manda, Maiusc+Invio va a capo.</p>
+    </div>
+  </main>
+
+  <footer class="piede">
+    <nav class="comandi" id="comandi" aria-label="Comandi"></nav>
+    <!-- Nell'app del telefono l'interfaccia principale è la voce: il pulsante grande al centro. La chat scritta si apre
+         col pulsante della tastiera (e si torna alla voce col microfono piccolo dentro la chat). -->
+    <div class="parla" id="parla" hidden>
+      <button type="button" class="tasto-modo" id="apri-chat" aria-label="Scrivi invece di parlare" title="Scrivi">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 9.5h1.5M9.5 9.5H11M13 9.5h1.5M16.5 9.5H18M6 12.5h1.5M16.5 12.5H18M9 15h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+      <div class="centro">
+        <button type="button" class="microfono" id="microfono" aria-label="Tieni premuto e parla">
+          <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </button>
+        <span class="parla-stato" id="parla-stato" aria-live="polite">Tieni premuto e parla</span>
+      </div>
+      <span class="tasto-modo vuoto" aria-hidden="true"></span>
+    </div>
+    <form class="scrittura" id="scrittura" autocomplete="off">
+      <button type="button" class="torna-voce" id="apri-voce" hidden aria-label="Torna alla voce" title="Torna alla voce">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+      <textarea id="testo" rows="1" placeholder="Scrivi a Janice…" aria-label="Messaggio per Janice" maxlength="4000"></textarea>
+      <button type="submit" id="manda" aria-label="Manda" disabled>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 12l16-8-6 16-2.5-6.5L4 12z" fill="currentColor"/></svg>
+      </button>
+    </form>
+  </footer>
+</div>
+
+<dialog class="pannello" id="telefoni" aria-labelledby="telefoni-titolo">
+  <header>
+    <h2 id="telefoni-titolo">Telefoni</h2>
+    <button type="button" class="chiudi" id="chiudi-telefoni" aria-label="Chiudi">×</button>
+  </header>
+  <p class="tenue">I telefoni abbinati parlano con Janice solo dentro la VPN. Si abbinano da qui, in casa, uno alla volta.</p>
+  <ul class="telefoni" id="elenco-telefoni"></ul>
+  <div class="abbina" id="abbina" hidden>
+    <div class="qr" id="qr" aria-label="Codice QR per l'abbinamento"></div>
+    <div>
+      <p><strong>Inquadra il codice con l'app di Janice</strong>, col telefono collegato al Wi-Fi di casa.</p>
+      <p class="tenue">Vale ancora <span id="qr-tempo">5:00</span>. Il codice serve una volta sola.</p>
+      <button type="button" class="tasto secondario" id="annulla-abbina">Annulla</button>
+    </div>
+  </div>
+  <p class="nota-errore" id="telefoni-errore" hidden></p>
+  <footer>
+    <button type="button" class="tasto" id="nuovo-telefono">Abbina un telefono</button>
+  </footer>
+</dialog>
+
+<template id="t-messaggio">
+  <article class="messaggio">
+    <header><span class="autore"></span><time></time></header>
+    <div class="corpo"></div>
+  </article>
+</template>
+</body>
+</html>

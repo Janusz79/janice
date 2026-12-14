@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Tema.Janice" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/sfondo</item>
+        <item name="android:statusBarColor">@color/sfondo</item>
+        <item name="android:navigationBarColor">@color/sfondo</item>
+        <item name="colorPrimary">@color/lavanda</item>
+        <item name="colorAccent">@color/lavanda</item>
+        <item name="android:textColor">@color/testo</item>
+    </style>
+</resources>

@@ -12,7 +12,7 @@ import datetime
 import itertools
 import json
 
-from .. import casa, modelli
+from .. import casa, cronometro, modelli
 from ..modelli import gpu
 from .. import strumenti as S
 from ..azioni import Azioni
@@ -21,7 +21,7 @@ from .frasi import domanda_di_conferma, e_no, e_si, frase_esito, frase_rifiuto, 
 
 GIORNI = ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"]
 
-DECIDI = """Adesso ti parla {chi}; {chi_vive}
+DECIDI = casa.chi_vive_in_casa()[:1].upper() + casa.chi_vive_in_casa()[1:] + """
 Leggi tutta la conversazione e capisci cosa vuole con l'ultima frase, anche se è il seguito o la correzione di una precedente.
 Se vuole un'azione che uno strumento sa fare, chiama lo strumento. Se chiede più cose, chiama uno strumento per ciascuna; per quelle che non sai fare usa non_so_fare. Domande (anche che ora o che giorno è), saluti e consigli non sono azioni: niente strumenti.
 Se racconta, chiacchiera o chiede un'idea, non chiamare strumenti: avere degli ingredienti in casa non vuol dire metterli nella lista della spesa.
@@ -32,7 +32,9 @@ Se non si capisce cosa fare, non chiamare strumenti."""
 class Conversazione:
     def __init__(self, canali: CanaliEventi, stampa=print):
         self.storia: list[dict] = []
-        self.ricordi: list[str] = []
+        self.ricordi: list[str] = []              # ricordi nuovi per l'ultima frase: vanno in fondo, nel contesto del momento
+        self.ricordi_fissi: dict[str, list[str]] = {}   # spazio -> ricordi cercati alla prima frase: in testa, fissi
+        self.ricordi_cercati = False
         self.attesa: list[PropostaAzione] = []
         self.attesa_di: str | None = None         # lo spazio di chi ha chiesto le azioni in attesa: solo lui le conferma
         self._r: Richiesta | None = None          # la richiesta a cui si sta rispondendo (per la vista della storia)
@@ -43,6 +45,7 @@ class Conversazione:
 
     def nuova(self):
         self.storia.clear()
+        self.ricordi_fissi.clear()
         self.attesa.clear()
         self.attesa_di = None
         self.generazione += 1
@@ -69,7 +72,7 @@ class Conversazione:
 
         if self.attesa and sua and e_si(r.testo):
             for p in self.attesa:
-                esito = self.azioni.conferma(p, r.persona)
+                esito = self.azioni.conferma(p, r.persona, r.certezza)
                 usati.append(p.azione)
                 f = frase_esito(p.azione, p.parametri, esito, en)
                 (fisse.append(f) if f else esiti.append(esito))
@@ -103,10 +106,12 @@ class Conversazione:
                                    livello_richiesto="propone", motivo=f"{chi} l'ha chiesto")
                 esito = self.azioni.ricevi(p, r.certezza)
                 if esito == "da_confermare":
-                    if self.attesa_di != r.spazio:
+                    # dati personali chiesti da una voce non riconosciuta: conferma chi ne è il proprietario
+                    di_chi = spazio if s.conferma_identita else r.spazio
+                    if self.attesa_di != di_chi:
                         self.attesa.clear()
                     self.attesa.append(p)
-                    self.attesa_di = r.spazio
+                    self.attesa_di = di_chi
                     domande.append(domanda_di_conferma(p, en))
                     esito = "In attesa di conferma"
                 elif esito.startswith("rifiutata"):
@@ -168,14 +173,16 @@ class Conversazione:
 
     def _una_richiesta(self, r, chi):
         """(chiamate, pezzi): se il modello chiama strumenti, le chiamate; se risponde a parole, i pezzi già partiti."""
-        sistema = self._istruzioni(r, chi, []) + "\n\n" + DECIDI.format(chi=chi, chi_vive=casa.chi_vive_in_casa())
-        pezzi = modelli.chiedi("conversa_con_strumenti", [{"role": "system", "content": sistema}] + self._storia(),
+        momento = self._momento(r, chi, []) + f"\nAdesso ti parla {chi}."
+        pezzi = modelli.chiedi("conversa_con_strumenti", self._messaggi(self._fisse(r) + "\n\n" + DECIDI, momento),
                                strumenti=S.per_il_modello(), temperatura=0.2, trattieni=12)
         with gpu.turno:                       # in fila con la trascrizione, solo fino al primo pezzo
             primo = next(pezzi, None)
+        cronometro.attuale().segna("primo_pezzo")
         for p in itertools.chain([primo] if primo else [], pezzi):
             if p["tipo"] == "strumenti":
                 pezzi.close()
+                cronometro.attuale().nota(strumenti=[c.get("name") for c in p["chiamate"]])
                 return p["chiamate"], None
             if p["tipo"] in ("errore", "ceduto"):
                 pezzi.close()
@@ -194,38 +201,59 @@ class Conversazione:
                 return [], resto()
         return [], None
 
-    def _istruzioni(self, r, chi, esiti):
-        ora = datetime.datetime.now()
+    # Le istruzioni a Gemma in due parti.
+    # In testa ciò che non cambia mai, in fondo ciò che cambia a ogni turno (chi parla, ora, ricordi, esiti):
+    # Ollama rilegge solo da dove la richiesta comincia a essere diversa dalla precedente. Prima l'ora e i ricordi
+    # stavano in testa e a ogni turno si rileggevano da capo 1700-2800 token (circa 1 s, misurato il 14/12/2026).
+
+    def _fisse(self, r) -> str:
         ist = casa.personalita()
+        ist += ("\nCiò che ti raccontano lo ricordi da sola, a fine conversazione: non serve fare nulla. "
+                "Se ti dice qualcosa da ricordare, rispondi «me lo ricordo» o simili, non dire di aver salvato qualcosa.")
+        ist += (f"\nQuello che racconta chi ti parla è vero e lo sa: non devi controllarlo. Non hai mani né occhi in casa. "
+                f"Se non è chiaro cosa vuole, chiedi. Sai fare: {S.SA_FARE}. Non sai ancora: {S.NON_SA_ANCORA}.")
+        ist += ("\nPrima dell'ultima frase trovi il contesto di questo momento (chi parla, giorno e ora, cosa ricordi): "
+                "vale per la risposta che stai per dare.")
+        fissi = self.ricordi_fissi.get(r.spazio)
+        if fissi:
+            ist += ("\nCose che ricordi da conversazioni passate (usale quando c'entrano, senza elencarle a caso; se ti chiede "
+                    "cosa ricordi o cosa sai, raccontale con parole tue; se ciò che dice ora le contraddice, vale ciò che "
+                    "dice ora):\n- " + "\n- ".join(fissi))
+        return ist
+
+    def _momento(self, r, chi, esiti) -> str:
+        ora = datetime.datetime.now()
+        ist = f"Contesto di questo momento. Adesso parla {chi}, per iscritto. Oggi è {GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}."
         if len(self.voci()) > 1:
             ist += ("\nIn questa conversazione parlano più persone: ogni loro frase è preceduta dal nome tra parentesi "
                     "quadre. Rispondi a chi parla adesso, chiamandolo per nome quando serve a capire a chi ti rivolgi.")
-        ist += f"\nAdesso parla {chi}, per iscritto. Oggi è {GIORNI[ora.weekday()]} {ora:%d/%m/%Y}, ore {ora:%H:%M}."
-        ist += ("\nCiò che ti raccontano lo ricordi da sola, a fine conversazione: non serve fare nulla. "
-                "Se ti dice qualcosa da ricordare, rispondi «me lo ricordo» o simili, non dire di aver salvato qualcosa.")
         if self.ricordi:
-            ist += ("\nCose che ricordi da conversazioni passate (usale quando c'entrano, senza elencarle a caso; se ti chiede "
-                    "cosa ricordi o cosa sai, raccontale con parole tue; se ciò che dice ora le contraddice, vale ciò che "
-                    "dice ora):\n- " + "\n- ".join(self.ricordi))
+            ist += ("\nAltre cose che ricordi da conversazioni passate e che c'entrano con quest'ultima frase (come le altre: "
+                    "usale quando servono; se ciò che dice ora le contraddice, vale ciò che dice ora):\n- " + "\n- ".join(self.ricordi))
         if esiti:
             ist += "\nHai appena usato uno strumento. Riferisci solo l'esito:\n" + "\n".join(esiti)
-        else:
-            ist += (f"\nQuello che racconta {chi} è vero e lo sa: non devi controllarlo. Non hai mani né occhi in casa. "
-                    f"Se non è chiaro cosa vuole, chiedi. Sai fare: {S.SA_FARE}. Non sai ancora: {S.NON_SA_ANCORA}.")
         ist += "\nRispondi in " + ("inglese." if r.lingua == "en" else "italiano.")
         return ist
 
+    def _messaggi(self, fisse: str, momento: str) -> list[dict]:
+        """Parte fissa in testa, poi la conversazione; il contesto del momento subito prima dell'ultima frase
+        di chi parla (o in fondo, dopo gli esiti degli strumenti). Non resta nella storia: al turno dopo
+        la richiesta comincia uguale alla precedente fino alla frase nuova."""
+        storia = self._storia()
+        coda = [storia.pop()] if storia and storia[-1]["role"] == "user" else []
+        return [{"role": "system", "content": fisse}] + storia + [{"role": "system", "content": momento}] + coda
+
     def _parla(self, r, chi, esiti, usati, pronta):
-        ist = self._istruzioni(r, chi, esiti)
-        pezzi = pronta if pronta is not None and not esiti else self._testo(ist)
+        momento = self._momento(r, chi, esiti)
+        pezzi = pronta if pronta is not None and not esiti else self._testo(r, momento)
         try:
             for f in frasi_da(pezzi):
                 if not usati and vanta(f):
                     # Dice di aver fatto qualcosa che non ha fatto: si rifà la risposta.
                     self.stampa(f"   [rifatta: diceva di aver fatto qualcosa] {f}")
                     pezzi.close()
-                    testo = modelli.testo("conversa", [{"role": "system", "content": ist +
-                                          "\nNon hai fatto né controllato nulla: rispondi partendo da quello che ti hanno detto."}] + self._storia())
+                    testo = modelli.testo("conversa", self._messaggi(self._fisse(r), momento +
+                                          "\nNon hai fatto né controllato nulla: rispondi partendo da quello che ti hanno detto."))
                     if vanta(testo):
                         testo = "I haven't done anything yet." if r.lingua == "en" else "Non ho ancora fatto nulla. Cosa vuoi che faccia?"
                     yield from frasi_da([testo + " "])
@@ -235,8 +263,8 @@ class Conversazione:
             if hasattr(pezzi, "close"):
                 pezzi.close()
 
-    def _testo(self, ist):
-        pezzi = modelli.chiedi("conversa", [{"role": "system", "content": ist}] + self._storia(), temperatura=0.4)
+    def _testo(self, r, momento):
+        pezzi = modelli.chiedi("conversa", self._messaggi(self._fisse(r), momento), temperatura=0.4)
         try:
             with gpu.turno:
                 primo = next(pezzi, None)

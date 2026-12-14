@@ -16,6 +16,10 @@ CODICE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODI = {
     "terminale": ("janice.interfacce.terminale", "parla con Janice scrivendo (predefinito)"),
     "voce": ("janice.interfacce.voce", "parla con Janice a voce, con Ginevra"),
+    "web": ("janice.interfacce.web", "parla con Janice dal browser del PC e dall'app del telefono"),
+    "vpn": ("janice.infrastruttura.vpn", "la VPN di Janice (WireGuard): prepara, installa, stato"),
+    "ddns": ("janice.infrastruttura.ddns", "il nome di casa su internet (DuckDNS): configura, aggiorna, stato"),
+    "avvisa": ("janice.interfacce.notifiche", "manda una notifica di prova: avvisa <persona> <testo>"),
     "piano": ("janice.sistema_tre.leggi_piano", "Janice presenta a voce l'ultimo piano del System 3"),
     "approva": ("janice.sistema_tre.approva", "mostra o installa un piano del System 3 approvato"),
     "esporta": ("janice.sistema_tre.esporta", "esporta le cose da migliorare per il System 3"),
@@ -23,6 +27,7 @@ MODI = {
     "memoria": ("janice.memoria.memoria", "la memoria come servizio locale"),
     "rileggi": ("janice.memoria.rileggi", "rilegge con calma le conversazioni messe da parte (di notte)"),
     "importa-memoria": ("janice.memoria.importa", "porta nella memoria i ricordi di un'altra memoria"),
+    "google": ("janice.uscita.google", "l'account Google: collega, stato, sincronizza, scollega"),
     "strato": ("janice.modelli.strato", "lo strato dei modelli come servizio locale"),
     "collaudo": (os.path.join(CODICE, "collaudo", "senza_gpu.py"), "collaudo del giro intero senza scheda video"),
 }

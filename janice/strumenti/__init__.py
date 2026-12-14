@@ -10,6 +10,7 @@ d'azione. Quando uno strumento cambia qualcosa pubblica un Evento sul canale del
 
 Le luci e la posta delle prove qui non ci sono: non sono collegate a nulla di vero.
 Gli strumenti che leggono fuori casa (enciclopedia, meteo) sono in fuori.py ed escono solo dal blocco 8.
+Il calendario Google (sola lettura, dalla copia in casa) è in calendario.py; il token lo tiene il blocco 8.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from typing import Callable
 
 from .. import casa
 from ..messaggi import Evento
+from . import quando as _quando
 
 _lock = threading.Lock()
 
@@ -39,6 +41,12 @@ class Strumento:
     conferma: Callable[[dict, bool], str] | None = None         # (parametri, inglese) -> domanda di conferma
     esito: Callable[[dict, str, bool], str | None] | None = None   # (parametri, esito, inglese) -> frase, o None: la dice il modello
     manca: Callable[[dict, bool], str | None] | None = None     # (parametri, inglese) -> domanda se manca qualcosa, o None
+    # Dati personali: se la voce di chi chiede è riconosciuta con certezza si
+    # procede; se no Janice chiede al proprietario dei dati (dati_di) di confermare che è lui, e il «sì» vale solo se
+    # viene da lui riconosciuto con certezza. Vale qualunque livello dica livelli.json.
+    conferma_identita: bool = False
+    dati_di: str | None = None
+    solo_spazi: tuple | None = None    # gli spazi in cui lo strumento può agire (None = tutti)
 
     def per_il_modello(self) -> dict:
         return {"type": "function", "function": {
@@ -46,6 +54,8 @@ class Strumento:
             "parameters": {"type": "object", "properties": self.parametri, "required": list(self.parametri)}}}
 
     def spazio_per(self, spazio_di_chi_parla: str) -> str:
+        if self.conferma_identita and spazio_di_chi_parla not in casa.PERSONE and self.dati_di:
+            return self.dati_di          # voce non riconosciuta: i dati restano del proprietario, che deve confermare
         if self.spazio == "chi_parla" or self.spazio == "fuori" and spazio_di_chi_parla not in casa.ATTIVE:
             return spazio_di_chi_parla
         return "comune"
@@ -165,6 +175,10 @@ def _manca_luogo(a, en):
     return None
 
 
+# Di chi sono i dati Google quando la voce non è riconosciuta: la prima persona con Google in persone.json.
+_PROPRIETARIO_GOOGLE = casa.GOOGLE[0] if casa.GOOGLE else None
+_NOME_GOOGLE = casa.nome(_PROPRIETARIO_GOOGLE) if _PROPRIETARIO_GOOGLE else ""
+
 STRUMENTI = {s.nome: s for s in [
     Strumento("aggiungi_spesa", "Aggiunge prodotti alla lista della spesa di casa", {
         "prodotti": {"type": "array", "items": {"type": "string"},
@@ -188,9 +202,8 @@ STRUMENTI = {s.nome: s for s in [
         rischio="basso", spazio="chi_parla", azione=True, esegui=_promemoria, sa_fare="promemoria",
         conferma=lambda a, en: (f"Shall I set a reminder: {a.get('cosa')}, {a.get('quando')}?" if en
                                 else f"Ti metto un promemoria: {a.get('cosa')}, {a.get('quando')}. Confermi?"),
-        esito=lambda a, esito, en: ("Reminder saved. For now I can only show it when you open Janice." if en
-                                    else "Promemoria salvato. Per ora te lo posso mostrare solo quando apri Janice.")
-        if esito.startswith("Promemoria") else None),
+        # all'ora giusta arriva sul telefono (interfacce/scadenze.py)
+        esito=lambda a, esito, en: _quando.esito_promemoria(a, en) if esito.startswith("Promemoria") else None),
     Strumento("non_so_fare", "Da chiamare per ogni azione richiesta che nessun altro strumento copre, per esempio luci, "
               "musica, posta, notizie o riscaldamento, anche insieme ad altri strumenti", {
         "azione": {"type": "string", "description": "l'azione all'infinito, breve, nella lingua di chi parla, per esempio: accendere il riscaldamento"}},
@@ -222,7 +235,40 @@ STRUMENTI = {s.nome: s for s in [
         conferma=lambda a, en: _manca_luogo(a, en) or (f"Shall I check the weather for {a.get('luogo')}, {a.get('giorno')}?" if en
                                                         else f"Guardo il meteo di {a.get('luogo')}, {a.get('giorno') or 'oggi'}?"),
         esito=_esito_fuori, manca=_manca_luogo),
+    Strumento("leggi_calendario", "Dice gli impegni nel calendario Google di chi parla, per un giorno o per qualche giorno "
+              "di seguito. Sola lettura: non crea né sposta eventi", {
+        "giorno": {"type": "string", "description": "il primo giorno: oggi, domani, dopodomani, un giorno della settimana o una data come 20 dicembre"},
+        "giorni": {"type": "integer", "description": "quanti giorni di seguito guardare, da 1 a 14; 1 se la persona chiede di un giorno solo"}},
+        rischio="basso", spazio="chi_parla", azione=True, conferma_identita=True, dati_di=_PROPRIETARIO_GOOGLE,
+        esegui=lambda a, s, c: _calendario().leggi_calendario(a, s, c),
+        conferma=lambda a, en: (f"I didn't recognise your voice. {_NOME_GOOGLE}, confirm it's you: shall I check your calendar for "
+                                f"{a.get('giorno') or 'today'}?" if en else f"Non ho riconosciuto bene la voce. {_NOME_GOOGLE}, "
+                                f"confermami che sei tu: guardo il tuo calendario di {a.get('giorno') or 'oggi'}?"),
+        sa_fare="leggere il calendario (se è collegato)", esito=lambda a, esito, en: (
+            ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "." if esito.startswith("NON fatto: ") else None)),
+    Strumento("crea_evento", "Mette un appuntamento nel calendario Google di chi parla, quando lo chiede "
+              "(«mettimi in calendario...», «prendi un appuntamento...»)", {
+        "titolo": {"type": "string", "description": "cosa scrivere nell'appuntamento, breve; non_detto se non l'ha detto"},
+        "giorno": {"type": "string", "description": "oggi, domani, un giorno della settimana o una data come 20 dicembre; non_detto se manca"},
+        "ora": {"type": "string", "description": "l'ora come HH:MM, oppure «tutto il giorno»; non_detto se manca"},
+        "durata_minuti": {"type": "integer", "description": "quanto dura, in minuti; 60 se non l'ha detto"},
+        "calendario": {"type": "string", "description": "personale, Lavoro, Band, Family...; personale se non l'ha detto"},
+        "luogo": {"type": "string", "description": "dove, se l'ha detto; non_detto altrimenti"}},
+        rischio="medio", spazio="chi_parla", azione=True, solo_spazi=casa.GOOGLE,    # Google: solo chi l'ha in persone.json
+        esegui=lambda a, s, c: _calendario().crea_evento(a, s, c),
+        sa_fare="mettere appuntamenti nel calendario",
+        manca=lambda a, en: _calendario().manca_per_evento(a, en),
+        conferma=lambda a, en: (f"Shall I add {_calendario().descrivi_evento(a, en)}?" if en
+                                else f"Metto in calendario {_calendario().descrivi_evento(a, en)}. Confermi?"),
+        esito=lambda a, esito, en: ("Done, it's in the calendar." if en else "Fatto, è in calendario.")
+        if esito.startswith("Evento creato") else ("I couldn't: " if en else "Non ho potuto: ") + esito[11:] + "."
+        if esito.startswith("NON fatto: ") else None),
 ]}
+
+
+def _calendario():
+    from . import calendario
+    return calendario
 
 
 def _fuori():
@@ -231,7 +277,7 @@ def _fuori():
 
 SA_FARE = ", ".join(dict.fromkeys(s.sa_fare for s in STRUMENTI.values() if s.sa_fare))   # dal registro
 # Ciò che non c'è nel registro non si può ricavare: si scrive qui, e si toglie quando lo strumento arriva.
-NON_SA_ANCORA = "luci, posta, musica, calendario, notizie, cercare su internet oltre a Wikipedia"
+NON_SA_ANCORA = "luci, posta, musica, notizie, cercare su internet oltre a Wikipedia"
 
 
 def per_il_modello() -> list[dict]:

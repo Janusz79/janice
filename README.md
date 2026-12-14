@@ -35,25 +35,33 @@ identification and memory search run on the same machine. The design rests on th
   logged in the data space of the person it belongs to.
 - **Controlled web access.** Read-only HTTPS requests, currently to Wikipedia and Open-Meteo, limited to an allow-list.
   A request that contains a household member's name is never sent.
+- **Phone app and web interface.** A browser page on the PC, and a thin Android app that shows the same page from
+  anywhere, always inside Janice's own WireGuard VPN. The phone pairs once with a QR code, signs every login with a key
+  in the Android Keystore, and only records audio: transcription, speaker identification and speech stay at home.
+  Notifications arrive over the VPN, without Google or any push service. See [`app-android/README.md`](app-android/README.md).
+- **Google Calendar, kept at home.** Read and write access through OAuth on the PC, with the token encrypted by Windows.
+  Calendars are copied into the home folder, each into the data space it belongs to; new appointments need a
+  confirmation. Only people enabled in `persone.json` can connect an account.
 - **Supervised self-improvement.** Improvement notes are exported overnight with names pseudonymized. An external model
   drafts a plan, and nothing runs until a person approves it.
 
 ## How it's built
 
-Eight blocks, one package each. They talk through three messages (request, event, action proposal), defined in
+Nine blocks, one package each. They talk through three messages (request, event, action proposal), defined in
 [`janice/messaggi.py`](janice/messaggi.py). Above them sits the core ([`janice/nucleo.py`](janice/nucleo.py)): the
 session every interface uses.
 
 | Block | Package | Today |
 |---|---|---|
-| 1 Interfaces | `janice.interfacce` | Terminal; voice (`janice.interfacce.voce`) |
-| 2 Identity | `janice.identita` | Windows user → person (certain); voice → person (`voce.py`, on the CPU) |
+| 1 Interfaces | `janice.interfacce` | Terminal; voice (`janice.interfacce.voce`); web page on the PC and in the phone app (`janice.interfacce.web`), with voice from the phone; notifications per person |
+| 2 Identity | `janice.identita` | Windows user → person (certain); voice → person (`voce.py`, on the CPU); paired phones, with signatures checked against public keys only (`telefoni.py`, `firma.py`) |
 | 3 Orchestrator | `janice.orchestratore` | One request to the model; the program writes the sentences about actions |
 | 4 Model layer | `janice.modelli` | Capabilities → engines (Ollama), GPU turns with priority to conversation |
 | 5 Memory | `janice.memoria` | Episodes and testimonies (SQLite + meaning search) |
-| 6 Tools | `janice.strumenti` | Shopping list, reminders, notes on what to improve, weather, encyclopedia |
+| 6 Tools | `janice.strumenti` | Shopping list, reminders (sent to the phone when they're due), notes on what to improve, weather, encyclopedia, Google Calendar |
 | 7 Actions | `janice.azioni` | Levels, confirmations, a log for each person's space |
-| 8 Way out | `janice.uscita` | The only road out of the house: allow-list, limits, log |
+| 8 Way out | `janice.uscita` | The only road out of the house: allow-list, limits, log; Google OAuth and API calls (`google.py`) |
+| 9 Infrastructure | `janice.infrastruttura` | Janice's VPN for the phones, with WireGuard for Windows (`vpn.py`); the home's name on the internet, with DuckDNS (`ddns.py`) |
 
 ### Three systems for judgment
 
@@ -149,6 +157,11 @@ shortcuts to it.
 |---|---|
 | `terminale` (default) | Talk to Janice by typing. Commands: `/nuova`, `/spesa`, `/promemoria`, `/eventi`, `/aiuto`, `/esci` |
 | `voce` | Talk to Janice by voice |
+| `web` | Talk to Janice from the browser at `http://127.0.0.1:8765`; also serves the phone app inside the VPN. Phones are paired and revoked from here |
+| `google` | Google account: `collega`, `calendari`, `sincronizza`, `stato`, `scollega` (first-time steps at the top of `janice/uscita/google.py`) |
+| `vpn` | The phones' VPN: `prepara --casa <PC address>`, `installa` (once, as administrator), `stato` |
+| `ddns` | The home's name on the internet: `configura <name>`, `aggiorna`, `stato` |
+| `avvisa` | Sends a test notification: `avvisa <person> "text"` |
 | `piano` | Janice reads out the latest System 3 plan |
 | `approva`, `esporta` | System 3: approving plans, the nightly export |
 | `memoria`, `strato` | Memory and the model layer as local services |
@@ -182,6 +195,9 @@ Other `JANICE_*` variables tune the voice and the services. They're described in
 multilingual-e5-small (MIT), Smart Turn v3.2 by pipecat-ai (BSD-2), ERes2Net from 3D-Speaker in the sherpa-onnx ONNX
 version (Apache-2.0), faster-whisper, sqlite-vec, Ollama. The idea of GPU turns with priority to conversation comes from
 GLaDOS (an idea only, no code).
+
+Third-party code: `janice/interfacce/web/pagina/qrcode.js` is QR Code Generator for JavaScript 2.0.4 by Kazuhiko
+Arase, MIT license (header in the file). The Android app uses the official WireGuard tunnel library.
 
 ## License
 

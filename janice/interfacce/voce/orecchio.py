@@ -128,8 +128,11 @@ class Trascrittore:
 
     def __init__(self):
         from faster_whisper import WhisperModel
+        # la cartella dei modelli detta esplicitamente: se un altro pezzo di Janice ha già caricato huggingface_hub
+        # (la memoria, nell'interfaccia web), HF_HOME impostato qui sopra arriva tardi e il modello non si trova
         self.m = WhisperModel("large-v3-turbo", device="cuda",
-                              compute_type=os.environ.get("JANICE_ORECCHIO", "int8_float16"))
+                              compute_type=os.environ.get("JANICE_ORECCHIO", "int8_float16"),
+                              download_root=os.path.join(os.environ.get("HF_HOME", casa.MODELLI_ORECCHIO), "hub"))
 
     def __call__(self, audio: np.ndarray, veloce=False, lingua=None) -> tuple[str, str]:
         with gpu.turno:

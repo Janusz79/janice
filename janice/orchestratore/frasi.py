@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import re
 
+from .. import casa
 from .. import strumenti as S
 from ..messaggi import PropostaAzione
 
-SI = re.compile(r"^(janice )?(s[iì]|ok|okay|va bene|certo|perfetto|confermo|esatto|procedi|fallo|yes|sure)"
-                r"( (s[iì]|janice|grazie|confermo|va bene|perfetto|pure|fallo|procedi|aggiungi|togli|please|do it))*$", re.I)
+_SONO = "".join(f"|sono {re.escape(n.lower())}" for n in casa.nomi())      # «sì, sono Anna»: dai nomi di casa
+SI = re.compile(r"^(janice )?(s[iì]|ok|okay|va bene|certo|perfetto|confermo|esatto|procedi|fallo|sono io|sì sono io|yes|sure|its me)"
+                r"( (s[iì]|janice|grazie|confermo|va bene|perfetto|pure|fallo|procedi|aggiungi|togli|sono io" + _SONO + r"|please|do it|its me))*$", re.I)
 NO = re.compile(r"^(janice )?(no|non|lascia stare|lascia perdere|annulla|niente|no grazie|nope|cancel|never mind)\b", re.I)
 
 

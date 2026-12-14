@@ -15,6 +15,7 @@ import time
 import urllib.error
 import urllib.request
 
+from .. import cronometro
 from .turni import Turno
 
 
@@ -104,12 +105,14 @@ class MotoreOllama(Motore):
             scritta = _chiamata_scritta(testo, strumenti)
             if scritta:
                 chiamate.append(scritta)
-            else:
-                yield {"tipo": "testo", "testo": testo}
-        if chiamate:
-            yield {"tipo": "strumenti", "chiamate": [c["function"] for c in chiamate]}
         misure = _misure(ultima, t0, primo)
         misure["chiuso_al_testo"] = chiuso_al_testo
+        # al cronometro del turno prima di passare le chiamate: chi le riceve chiude il generatore subito dopo
+        cronometro.attuale().modello(self.nome, misure, strumenti=bool(chiamate))
+        if trattieni and not liberato and not chiamate and testo.strip():
+            yield {"tipo": "testo", "testo": testo}
+        if chiamate:
+            yield {"tipo": "strumenti", "chiamate": [c["function"] for c in chiamate]}
         yield {"tipo": "fine", "misure": misure}
 
 

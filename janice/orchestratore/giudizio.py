@@ -3,7 +3,8 @@
 """La frase captata dal microfono è rivolta a Janice? Prima il System 1, poi, se è incerto, il modello.
 
 Il System 1 (capacità «giudica_rapido», sul processore, circa 30 ms) decide fuori dalla finestra d'ascolto.
-Nella finestra dopo una risposta di Janice il seguito è la regola, e decide il modello («giudica»).
+Nella finestra dopo una risposta di Janice il seguito è la regola: basta un sì del System 1, altrimenti decide
+il modello («giudica»).
 """
 from __future__ import annotations
 
@@ -19,14 +20,19 @@ Rispondi N solo se è chiaramente rivolta a un'altra persona (per esempio la chi
 
 
 def rivolta_a_janice(testo: str, ultima_di_janice: str | None = None, stampa=lambda *x: None) -> bool:
-    if not ultima_di_janice:
-        try:
-            g = next(p for p in modelli.chiedi("giudica_rapido", [{"role": "user", "content": testo}]) if p["tipo"] == "giudizio")
-            stampa(f"      [misura] System 1: {g['valore']} (p={g['p']})")
-            if g["valore"] != "incerto":
-                return g["valore"] == "si"
-        except (StopIteration, KeyError) as e:
-            stampa(f"      [misura] System 1 non disponibile: {e}")
+    """Fuori dalla finestra decide il System 1; il modello solo se è incerto.
+    Nella finestra (prima il System 1, il modello solo se serve): un sì sicuro
+    del System 1 basta; un no o un dubbio passano al modello, perché nella finestra il seguito è la regola e
+    il System 1 non conosce la conversazione (un «no, lascia stare» senza nome per lui non è rivolto a Janice).
+    Così di solito si evita una richiesta a Gemma (fino a 2 s, misurato il 14/12/2026), che in più le faceva
+    rileggere da capo la conversazione al turno dopo."""
+    try:
+        g = next(p for p in modelli.chiedi("giudica_rapido", [{"role": "user", "content": testo}]) if p["tipo"] == "giudizio")
+        stampa(f"      [misura] System 1: {g['valore']} (p={g['p']}){' nella finestra' if ultima_di_janice else ''}")
+        if g["valore"] == "si" or (g["valore"] == "no" and not ultima_di_janice):
+            return g["valore"] == "si"
+    except (StopIteration, KeyError) as e:
+        stampa(f"      [misura] System 1 non disponibile: {e}")
     contesto = f"Janice ha appena detto: «{ultima_di_janice}»\n" if ultima_di_janice else ""
     with gpu.turno:
         risposta = modelli.testo("giudica", [

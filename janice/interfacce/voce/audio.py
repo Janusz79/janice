@@ -58,6 +58,8 @@ class Audio:
         self.da_suonare: collections.deque = collections.deque()
         self.lock = threading.Lock()
         self.ultimo_suono = 0.0                          # quando è uscito l'ultimo campione non muto
+        self.aspetta_suono = False                       # cronometro: segna quando la voce esce davvero dalle casse
+        self.t_suono: float | None = None
         self.ritardo = RITARDO_INIZIALE
         self.eco = Eco(partizioni=8, passo=0.8)
         self.rif_storia = np.zeros(int(FREQ * 1.0), np.float32)   # ultimo secondo di riferimento a 16 kHz
@@ -114,6 +116,8 @@ class Audio:
         outdata[:, 0] = out
         if np.abs(out).max() > 1e-4:
             self.ultimo_suono = time.time()
+            if self.aspetta_suono:
+                self.aspetta_suono, self.t_suono = False, self.ultimo_suono
         self.coda_grezza.put((time.time(), indata[:, 0].copy(), out))
 
     def avvia(self):
@@ -178,6 +182,7 @@ class Audio:
             self.da_suonare.clear()
             self.in_frase = False
             self.trattieni = False
+            self.aspetta_suono = False
 
     def in_coda(self) -> float:
         with self.lock:
