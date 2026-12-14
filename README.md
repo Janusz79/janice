@@ -1,95 +1,192 @@
-# Janice · codice
+# Janice
 
-Il software di Janice, l'assistente AI di casa. Licenza Apache-2.0.
+**A local-first home AI assistant, with voice and text, persistent memory and speaker identification. The household
+decides how much it can do on its own and what it can reach outside, and everything is logged.**
 
-Il codice è pubblico; tutto ciò che è privato (chi vive in casa, personalità, memoria, configurazione, registri,
-impronte della voce) sta nella **cartella di casa**, indicata da `JANICE_CASA` (predefinita `C:\Janice-casa`).
-Vedi `janice/casa.py`. Nel codice non ci sono nomi di persone vere: quelli che compaiono negli esempi e nel collaudo
-sono di fantasia.
+*[Leggi in italiano](README.it.md)*
 
-## La cartella di casa
+Janice runs on a single Windows PC. The language model runs locally through Ollama. Speech recognition, speaker
+identification and memory search run on the same machine. The design rests on three principles:
 
-Il minimo per partire:
+- **Private by default.** Code and data are kept apart. Everything personal (household members, personality, memory,
+  logs, voice prints) lives in a home folder outside the repository. Data leaves the machine only through a single exit
+  point, with an allow-list, and every exit is logged.
+- **Identity-aware.** Every request carries who is speaking and how certain that is. A speaker who isn't verified is
+  treated as a guest and can't act on personal data.
+- **Three systems for judgment.** A fast classifier on the CPU (System One) answers simple questions like "is this
+  meant for me?" in a fraction of a second, and hands over to the local language model (System Two) when it isn't sure.
+  An external model (System 3) works outside the conversation, on improving Janice, and only with a person's approval.
 
-| File | Cosa contiene |
+> **Status: experimental.** Developed and tested in one household, on Windows with a 12 GB NVIDIA GPU. Code comments,
+> identifiers and the assistant's replies are in Italian. Design documents are not public.
+
+## Features
+
+- **Text and voice interfaces.** The voice pipeline covers speech detection, transcription (faster-whisper),
+  end-of-turn detection and acoustic echo cancellation, so it works with open speakers. Speech synthesis is local.
+- **Speaker identification.** At the keyboard, the Windows user maps to a person. By voice, a speaker embedding is
+  compared with the household's enrolled voice prints, on the CPU. Raw audio is never stored.
+- **Persistent memory.** Each conversation is stored as an episode. The model extracts the facts worth keeping, and
+  relevant facts are retrieved in later conversations. Hybrid search (semantic and keyword) uses SQLite, sqlite-vec and
+  multilingual-e5-small. Conversations where too much was left out are reprocessed overnight.
+- **Graduated autonomy.** Every tool that changes something (shopping list, reminders, improvement notes) goes through
+  a single block, with three levels per action: propose, act after confirmation, act on its own. Each action starts at
+  "propose", and the household raises the level one action at a time. Every proposal, confirmation and execution is
+  logged in the data space of the person it belongs to.
+- **Controlled web access.** Read-only HTTPS requests, currently to Wikipedia and Open-Meteo, limited to an allow-list.
+  A request that contains a household member's name is never sent.
+- **Supervised self-improvement.** Improvement notes are exported overnight with names pseudonymized. An external model
+  drafts a plan, and nothing runs until a person approves it.
+
+## How it's built
+
+Eight blocks, one package each. They talk through three messages (request, event, action proposal), defined in
+[`janice/messaggi.py`](janice/messaggi.py). Above them sits the core ([`janice/nucleo.py`](janice/nucleo.py)): the
+session every interface uses.
+
+| Block | Package | Today |
+|---|---|---|
+| 1 Interfaces | `janice.interfacce` | Terminal; voice (`janice.interfacce.voce`) |
+| 2 Identity | `janice.identita` | Windows user → person (certain); voice → person (`voce.py`, on the CPU) |
+| 3 Orchestrator | `janice.orchestratore` | One request to the model; the program writes the sentences about actions |
+| 4 Model layer | `janice.modelli` | Capabilities → engines (Ollama), GPU turns with priority to conversation |
+| 5 Memory | `janice.memoria` | Episodes and testimonies (SQLite + meaning search) |
+| 6 Tools | `janice.strumenti` | Shopping list, reminders, notes on what to improve, weather, encyclopedia |
+| 7 Actions | `janice.azioni` | Levels, confirmations, a log for each person's space |
+| 8 Way out | `janice.uscita` | The only road out of the house: allow-list, limits, log |
+
+### Three systems for judgment
+
+- **System One** ([`janice/modelli/sistema_uno.py`](janice/modelli/sistema_uno.py)) answers fast questions without a
+  language model, such as "is this sentence meant for Janice?". It uses multilingual-e5-small plus logistic regression,
+  on the CPU, in a fraction of a second. When it isn't sure, it passes the question on.
+- **System Two** is the local language model in Ollama. It handles conversation, tools and memory.
+- **System 3** ([`janice/sistema_tre`](janice/sistema_tre)) improves Janice outside the conversation, with an external
+  model. Today that's Claude Code, but the provider can be swapped. Its plans run only after a person approves them,
+  and only if not a single character has changed since.
+
+### One architecture
+
+Janice has one entry point (`python -m janice`) and one Python environment. A new feature goes into one of these:
+- a tool in the registry (`janice/strumenti`);
+- a core command (`janice/nucleo.py`);
+- a capability of the model layer;
+- a start-up mode (`janice/__main__.py`).
+
+It never becomes a separate script with its own logic. In practice:
+
+- **Interfaces only handle input and output.** Who's speaking, the conversation, memory, commands and shutdown live in
+  the core, the same for every interface.
+- **A tool describes itself completely** in the registry: what it does, its risk, its space, the confirmation question,
+  the result sentence. Adding one doesn't touch the orchestrator.
+- **Three folders:** the code (this repository), the home folder (private) and the programs folder (Python
+  environment, voice, large models). Everything in the programs folder can be downloaded again.
+
+## What you need
+
+- Windows 10 or 11 and Python 3.11.
+- [Ollama](https://ollama.com), running, with a model that supports tool calling. The example configuration
+  ([`janice/modelli/capacita.json`](janice/modelli/capacita.json)) uses `gemma4-prova`, a local name. Replace it with
+  a model you have in Ollama, in your own `capacita.json` in the home folder.
+- For voice: an NVIDIA graphics card with CUDA (transcription), a microphone, and a local build of the
+  **ZONOS3-Mini** text-to-speech server, which is not included. Ginevra is the voice Janice uses with it.
+
+The terminal and the self-test don't need the voice parts.
+
+## Getting started
+
+In a terminal (PowerShell or Command Prompt), from the repository folder:
+
+```
+python -m venv C:\Janice-programmi\ambiente
+C:\Janice-programmi\ambiente\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+`requirements.txt` pins the versions tested on 13 December 2026, including the NVIDIA libraries for voice.
+
+Then create the home folder, `C:\Janice-casa`, with at least these files:
+
+| File | What it holds |
 |---|---|
-| `personalita.txt` | le istruzioni di carattere e di stile di Janice (obbligatorio) |
-| `persone.json` | chi vive in casa; ogni persona ha uno spazio di dati suo |
-| `identita.json` | quale utente Windows è quale persona (riconoscimento della macchina) |
+| `personalita.txt` | Janice's character and style instructions (required) |
+| `persone.json` | Who lives in the house. Each person has their own data space |
+| `identita.json` | Which Windows user is which person |
 
 ```json
 {"persone": {"anna":  {"nome": "Anna",  "spazio_attivo": true},
              "bruno": {"nome": "Bruno", "spazio_attivo": false}}}
 ```
 
-`spazio_attivo` dice se quella persona ha già deciso le regole dei suoi dati. Finché è `false` entra come ospite, il
-suo spazio non si rilegge di notte e non esce di casa (né verso internet né verso il System 3), e la sua voce si iscrive
-solo con lei presente. Senza `persone.json` tutti sono ospiti.
-
 ```json
 {"windows": {"Anna": "anna"}}
 ```
 
-Facoltativi: `capacita.json` (quale motore serve ogni capacità; se manca, `janice/modelli/capacita.json`),
-`livelli.json`, `uscita.json`, `dizionario.txt`, `esempi_rivolta.json` (frasi vere per il System One; se manca,
-quelle d'esempio del codice). Memoria, registri e impronte della voce Janice li crea da sola dentro la casa.
+`spazio_attivo` says whether that person has already decided the rules for their data. Until it's `true` they come in
+as a guest: their space isn't reread at night, nothing from it leaves the house, and their voice print can be enrolled
+only with them present. Without `persone.json`, everyone is a guest.
 
-## Regola di base: un'architettura sola
+Optional files: `capacita.json` (which engine serves each capability), `livelli.json` (how much Janice can do on her
+own), `uscita.json` (the addresses she may read from), `dizionario.txt` (pronunciation), `esempi_rivolta.json`
+(example sentences for System One). Janice creates her memory, logs and voice prints inside the home folder herself.
 
-Janice ha un solo punto d'ingresso (`python -m janice`) e un solo ambiente Python. Ogni funzione nuova entra come
-parte di un blocco: uno strumento nel registro (`janice/strumenti`), un comando del nucleo (`janice/nucleo.py`), una
-capacità dello strato dei modelli o un modo d'avvio (`janice/__main__.py`). Passa dal nucleo e non diventa uno script
-separato con logica propria. Le prove si possono fare a parte, ma prima di usarle davvero si portano nel codice e la
-prova si chiude. Nessun file del codice dipende da percorsi fuori da quelli scritti in `janice/casa.py`.
+Then start her with `Janice.bat`, or `python -m janice terminale`.
 
-Cosa vuol dire in pratica:
+### Self-test without a graphics card
 
-- **Le interfacce fanno solo ingresso e uscita.** Chi parla, la conversazione, la memoria, i comandi e la chiusura
-  stanno nel nucleo (`Sessione`), uguali per il terminale, la voce e quelle che verranno.
-- **Uno strumento si descrive del tutto** nel registro: cosa fa, rischio, spazio, cosa dice di saper fare, domanda di
-  conferma, frase d'esito, domanda se manca un parametro. L'orchestratore non si tocca.
-- **Ginevra ha un solo collegamento** (`janice/interfacce/voce/ginevra.py`), per chiunque debba far parlare Janice.
-- **Tre cartelle:** il codice (pubblico), `C:\Janice-casa` (privato), `C:\Janice-programmi` (ambiente Python, Ginevra,
-  modelli grandi: si possono riscaricare).
+```
+python collaudo/senza_gpu.py
+```
 
-## Com'è fatto
+This runs the whole loop with a fake model and a temporary home folder: messages, confirmations, refusals, logs, the
+way out, memory. The first time it downloads the memory model (multilingual-e5-small) from Hugging Face.
 
-Un pacchetto per blocco dell'architettura logica (i documenti di progetto sono privati e non stanno qui):
+## Modes
 
-| Blocco | Pacchetto | Oggi |
-|---|---|---|
-| 1 Interfacce | `janice.interfacce` | terminale; voce con Ginevra (`janice.interfacce.voce`) |
-| 2 Identità | `janice.identita` | riconoscimento della macchina (utente Windows → persona, certo); alla voce, chi parla dalla voce (`voce.py`, sul processore) |
-| 3 Orchestratore | `janice.orchestratore` | una sola richiesta al modello; frasi sulle azioni scritte dal programma |
-| 4 Strato dei modelli | `janice.modelli` | capacità → motori (Ollama in locale), turni della scheda video |
-| 5 Memoria | `janice.memoria` | episodi e testimonianze (SQLite + ricerca per significato) |
-| 6 Strumenti | `janice.strumenti` | spesa, promemoria, cose da migliorare; solo strumenti veri |
-| 7 Azioni | `janice.azioni` | livelli, conferme, registri per spazio |
-| 8 Punto d'uscita | `janice.uscita` | primo passo: sola lettura verso Wikipedia e Open-Meteo, elenco ammessi in `uscita.json`, registro `uscite.jsonl` |
+`Janice.bat [mode]` is the same as `python -m janice [mode]`. The `.bat` files with "Janice" in the name are
+shortcuts to it.
 
-I blocchi si parlano con i tre messaggi del contratto 1.0 (`janice/messaggi.py`). Per ora girano tutti nello stesso processo. Sopra i blocchi c'è il nucleo (`janice/nucleo.py`): la
-sessione che ogni interfaccia usa.
-
-## Avvio
-
-Un solo avvio: `Janice.bat [modo]`, cioè `python -m janice [modo]` con l'ambiente di `C:\Janice-programmi\ambiente`.
-Le icone «Parla con Janice (terminale)», «(voce)» e «Janice presenta il piano» sono scorciatoie verso `Janice.bat`.
-
-| Modo | Cosa fa |
+| Mode | What it does |
 |---|---|
-| `terminale` (predefinito) | parla con Janice scrivendo. Comandi: `/nuova`, `/spesa`, `/promemoria`, `/eventi`, `/aiuto`, `/esci` |
-| `voce` | parla con Janice a voce, con Ginevra. Alla tastiera valgono gli stessi comandi, senza `/` |
-| `piano` | Janice presenta a voce l'ultimo piano del System 3 |
-| `approva`, `esporta` | il System 3: approvazione dei piani, esportazione notturna |
-| `memoria`, `strato` | memoria e strato dei modelli come servizi locali |
-| `importa-memoria <file>` | porta nella memoria i ricordi di un'altra memoria (senza doppioni) |
-| `impronta` | le impronte della voce: `iscrivi <persona> --microfono` o `--file`, `prova`, `cancella <persona>` |
-| `collaudo` | il giro intero senza scheda video |
+| `terminale` (default) | Talk to Janice by typing. Commands: `/nuova`, `/spesa`, `/promemoria`, `/eventi`, `/aiuto`, `/esci` |
+| `voce` | Talk to Janice by voice |
+| `piano` | Janice reads out the latest System 3 plan |
+| `approva`, `esporta` | System 3: approving plans, the nightly export |
+| `memoria`, `strato` | Memory and the model layer as local services |
+| `rileggi` | Rereads the conversations set aside (she does it on her own at night) |
+| `importa-memoria <file>` | Brings memories in from another memory, without duplicates |
+| `impronta` | Voice prints: `iscrivi <person> --microfono` or `--file`, `prova`, `cancella <person>` |
+| `collaudo` | The whole loop without a graphics card |
 
-Serve Ollama acceso con il modello indicato in `capacita.json` della casa. Al terminale chi scrive è l'utente Windows
-(riconoscimento della macchina). Alla voce, se ci sono le impronte (`impronta`), chi parla lo dice la voce, turno per
-turno, e chi non è riconosciuto con certezza è un ospite; senza impronte è la stessa persona del PC, ma non verificata.
-Il modello della voce sta in `C:\Janice-programmi\modelli\parlatore` (si riscarica: vedi `janice/identita/voce.py`).
+## Folders and settings
 
-L'ambiente si ricrea con `python -m venv C:\Janice-programmi\ambiente` e
-`C:\Janice-programmi\ambiente\Scripts\python.exe -m pip install -r requirements.txt`.
+| Variable | Default | What it is |
+|---|---|---|
+| `JANICE_CASA` | `C:\Janice-casa` | The home folder: everything private |
+| `JANICE_PROGRAMMI` | `C:\Janice-programmi` | Python environment, voice server, large models |
+| `JANICE_ZONOS` | `%JANICE_PROGRAMMI%\zonos3` | The ZONOS3 server |
+| `JANICE_MODELLI_ORECCHIO` | `%JANICE_PROGRAMMI%\modelli` | The transcription models |
+| `JANICE_CUFFIE` | `0` | `1` with headphones: any voice interrupts Janice |
+
+Other `JANICE_*` variables tune the voice and the services. They're described in the files that read them.
+
+## Privacy
+
+- **The code holds no real names.** Names in the examples and in the self-test are made up.
+- **Audio is never written to disk.** A voice print is a vector, but it's still biometric data, and
+  `python -m janice impronta cancella <person>` deletes it.
+- **Everything that leaves the house goes through block 8**, and every exit, allowed or refused, is logged in that
+  person's space.
+
+## Built on
+
+multilingual-e5-small (MIT), Smart Turn v3.2 by pipecat-ai (BSD-2), ERes2Net from 3D-Speaker in the sherpa-onnx ONNX
+version (Apache-2.0), faster-whisper, sqlite-vec, Ollama. The idea of GPU turns with priority to conversation comes from
+GLaDOS (an idea only, no code).
+
+## License
+
+[Apache License 2.0](LICENSE).
+
+---
+
+Davide Simoncini, Italian-American developer based in Tuscany. [vcloudz.it](https://vcloudz.it)
